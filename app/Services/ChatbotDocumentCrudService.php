@@ -1,0 +1,1944 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\AuditLog;
+use App\Models\DuesPayment;
+use App\Models\KasTransaction;
+use App\Models\User;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
+
+class ChatbotDocumentCrudService
+{
+    public const DRAFT_TTL_SECONDS = 900; // 15 menit
+    public const MAX_BATCH_ITEMS = 50;
+
+    /** @var ChatbotFileParserService */
+    private $fileParser;
+
+    public function __construct(ChatbotFileParserService $fileParser)
+    {
+        $this->fileParser = $fileParser;
+    }
+
+    /**
+     * Build a validated, editable draft from Gemini Vision output.
+     */
+    public function buildDraftFromVision(
+        array $visionData,
+        array $ingestedFile,
+        User $user,
+        string $source,
+        string $aiModel = ''
+    ): array {
+        if (!$this->isRoleAllowed($user->role)) {
+            $this->fileParser->deleteQuarantineFile($ingestedFile['temp_path'] ?? null);
+            return ['success' => false, 'error' => 'Akses ditolak. Fitur unggah dan pindai dokumen tidak tersedia untuk role Mahasiswa.'];
+        }
+
+        $docType = $visionData['document_type'] ?? 'dokumen_tidak_relevan';
+        $extracted = is_array($visionData['extracted_data'] ?? null) ? $visionData['extracted_data'] : [];
+        $rows = is_array($visionData['rows'] ?? null) ? $visionData['rows'] : [];
+
+        $draftId = Str::uuid()->toString();
+        $duplicateFileLog = $this->findPreviousFileHashMatch(
+            $ingestedFile['file_hash'] ?? null,
+            $ingestedFile['normalized_hash'] ?? null
+        );
+
+        $activeSemester = AcademicService::getActiveSemester();
+        $duesRate = AcademicService::getDuesRatePerWeek();
+        $currentBalance = $this->getSemesterBalance($activeSemester);
+
+        $payload = null;
+        if ($user->role === 'bendahara') {
+            if ($docType === 'struk_pengeluaran' || $docType === 'bukti_pemasukan') {
+                $payload = $this->prepareSingleTransactionPayload(
+                    $docType === 'struk_pengeluaran' ? 'pengeluaran' : 'pemasukan',
+                    $extracted,
+                    $activeSemester,
+                    $currentBalance
+                );
+            } elseif ($docType === 'bukti_transfer_iuran') {
+                $payload = $this->prepareSingleDuesPayload($extracted, $activeSemester, $duesRate);
+            } elseif ($docType === 'daftar_iuran') {
+                $payload = $this->prepareBatchDuesPayload($rows, $extracted, $activeSemester, $duesRate);
+            } elseif ($docType === 'daftar_transaksi') {
+                $payload = $this->prepareBatchTransactionPayload($rows, $activeSemester, $currentBalance);
+            }
+        } elseif (in_array($user->role, ['admin', 'ketua'], true) && $docType === 'daftar_mahasiswa') {
+            $payload = $this->prepareBatchUsersPayload($rows, $activeSemester);
+        }
+
+        if ($payload === null) {
+            $this->fileParser->deleteQuarantineFile($ingestedFile['temp_path'] ?? null);
+            return [
+                'success' => false,
+                'error' => 'Jenis dokumen yang terbaca tidak sesuai dengan wewenang role Anda.',
+            ];
+        }
+
+        $warnings = is_array($visionData['warning_notes'] ?? null) ? $visionData['warning_notes'] : [];
+        if ($duplicateFileLog) {
+            array_unshift(
+                $warnings,
+                'Berkas atau foto yang identik pernah dikonfirmasi sebelumnya pada '
+                . $duplicateFileLog->created_at->format('d/m/Y H:i')
+                . '. Pastikan tidak mencatat transaksi ganda.'
+            );
+        }
+        if (!empty($payload['warnings'])) {
+            $warnings = array_merge($warnings, $payload['warnings']);
+        }
+
+        $draft = [
+            'draft_id' => $draftId,
+            'user_id' => $user->id,
+            'user_role' => $user->role,
+            'source' => $source,
+            'ai_model' => $aiModel,
+            'kind' => $payload['kind'],
+            'title' => $payload['title'],
+            'document_type' => $docType,
+            'confidence' => $visionData['confidence'] ?? 'medium',
+            'summary' => $visionData['summary'] ?: $payload['title'],
+            'original_name' => $ingestedFile['original_name'] ?? 'dokumen',
+            'temp_path' => $ingestedFile['temp_path'] ?? null,
+            'is_image' => !empty($ingestedFile['is_image']),
+            'file_hash' => $ingestedFile['file_hash'] ?? null,
+            'normalized_hash' => $ingestedFile['normalized_hash'] ?? null,
+            'duplicate_file' => (bool) $duplicateFileLog,
+            'warnings' => array_values(array_unique(array_filter($warnings))),
+            'lens_highlights' => is_array($visionData['lens_highlights'] ?? null) ? $visionData['lens_highlights'] : [],
+            'semester' => $activeSemester,
+            'dues_rate' => $duesRate,
+            'current_balance' => $currentBalance,
+            'data' => $payload['data'],
+            'rows' => $payload['rows'] ?? [],
+            'stats' => $payload['stats'] ?? null,
+            'students_options' => $payload['students_options'] ?? [],
+            'created_at' => time(),
+            'expires_at' => time() + self::DRAFT_TTL_SECONDS,
+        ];
+
+        $this->storeDraft($draft);
+
+        return [
+            'success' => true,
+            'draft' => $this->formatClientDraft($draft),
+        ];
+    }
+
+    /**
+     * Build a validated batch draft from a parsed CSV/XLSX spreadsheet.
+     */
+    public function buildDraftFromSpreadsheet(
+        array $ingestedFile,
+        User $user,
+        GeminiVisionService $gemini
+    ): array {
+        if (!$this->isRoleAllowed($user->role)) {
+            return ['success' => false, 'error' => 'Akses ditolak. Role Mahasiswa tidak memiliki akses unggah berkas.'];
+        }
+
+        $headers = $ingestedFile['headers'] ?? [];
+        $rawRows = $ingestedFile['rows'] ?? [];
+        $activeSemester = AcademicService::getActiveSemester();
+        $duesRate = AcademicService::getDuesRatePerWeek();
+        $currentBalance = $this->getSemesterBalance($activeSemester);
+
+        $map = $this->detectSpreadsheetColumnsDeterministic($headers, $user->role);
+        $aiModel = 'deterministic-php';
+
+        if ($map['needs_ai']) {
+            $aiMap = $gemini->inferSpreadsheetColumnMap($headers, array_slice($rawRows, 0, 3), $user->role);
+            if (is_array($aiMap)) {
+                if (!empty($aiMap['prompt_injection_detected'])) {
+                    AuditLog::record(
+                        'chatbot_prompt_injection_blocked',
+                        'Spreadsheet diblokir karena terdeteksi indikasi prompt injection saat pemetaan kolom.',
+                        $user,
+                        'chatbot_file',
+                        ['original_name' => $ingestedFile['original_name'] ?? 'spreadsheet', 'file_hash' => $ingestedFile['file_hash'] ?? null]
+                    );
+
+                    return [
+                        'success' => false,
+                        'error' => 'Berkas ditolak oleh sistem keamanan karena mengandung pola instruksi tidak sah (indikasi prompt injection).',
+                    ];
+                }
+
+                $map = $this->mergeAiColumnMap($map, $aiMap, $user->role);
+                $aiModel = 'gemini-column-mapper';
+            }
+        }
+
+        $warnings = [];
+        if (!empty($ingestedFile['truncated'])) {
+            $warnings[] = 'Berkas memiliki ' . (int) ($ingestedFile['total_rows'] ?? 0)
+                . ' baris. Demi keamanan transaksi, hanya ' . self::MAX_BATCH_ITEMS . ' baris pertama yang diproses per unggahan.';
+        }
+
+        $duplicateFileLog = $this->findPreviousFileHashMatch($ingestedFile['file_hash'] ?? null, null);
+        if ($duplicateFileLog) {
+            $warnings[] = 'Berkas spreadsheet yang sama persis pernah diimpor pada '
+                . $duplicateFileLog->created_at->format('d/m/Y H:i')
+                . '. Periksa pratinjau baris agar tidak terjadi duplikasi.';
+        }
+
+        $payload = null;
+        if ($user->role === 'bendahara') {
+            if ($map['kind'] === 'daftar_iuran') {
+                $structuredRows = $this->mapSpreadsheetToDuesRows($rawRows, $map['columns']);
+                $payload = $this->prepareBatchDuesPayload($structuredRows, [], $activeSemester, $duesRate);
+            } elseif ($map['kind'] === 'daftar_transaksi') {
+                $structuredRows = $this->mapSpreadsheetToTransactionRows($rawRows, $map['columns']);
+                $payload = $this->prepareBatchTransactionPayload($structuredRows, $activeSemester, $currentBalance);
+            } else {
+                return [
+                    'success' => false,
+                    'error' => 'Kolom spreadsheet tidak dikenali sebagai daftar iuran (Nama/NPM, Minggu/Nominal) atau daftar transaksi kas (Jenis, Nominal, Tanggal, Keterangan).',
+                ];
+            }
+        } else {
+            if ($map['kind'] !== 'daftar_mahasiswa') {
+                return [
+                    'success' => false,
+                    'error' => 'Kolom spreadsheet untuk Admin/Ketua harus memuat minimal kolom Nama dan NPM mahasiswa.',
+                ];
+            }
+            $structuredRows = $this->mapSpreadsheetToUserRows($rawRows, $map['columns'], $activeSemester);
+            $payload = $this->prepareBatchUsersPayload($structuredRows, $activeSemester);
+        }
+
+        if (!empty($payload['warnings'])) {
+            $warnings = array_merge($warnings, $payload['warnings']);
+        }
+
+        $draftId = Str::uuid()->toString();
+        $draft = [
+            'draft_id' => $draftId,
+            'user_id' => $user->id,
+            'user_role' => $user->role,
+            'source' => 'chatbot_file',
+            'ai_model' => $aiModel,
+            'kind' => $payload['kind'],
+            'title' => $payload['title'] . ' (' . strtoupper((string) ($ingestedFile['format'] ?? 'CSV')) . ')',
+            'document_type' => $map['kind'],
+            'confidence' => 'high',
+            'summary' => 'Berhasil membaca ' . count($rawRows) . ' baris dari ' . ($ingestedFile['original_name'] ?? 'spreadsheet') . '.',
+            'original_name' => $ingestedFile['original_name'] ?? 'spreadsheet',
+            'temp_path' => null,
+            'is_image' => false,
+            'file_hash' => $ingestedFile['file_hash'] ?? null,
+            'normalized_hash' => null,
+            'duplicate_file' => (bool) $duplicateFileLog,
+            'warnings' => array_values(array_unique(array_filter($warnings))),
+            'lens_highlights' => [],
+            'semester' => $activeSemester,
+            'dues_rate' => $duesRate,
+            'current_balance' => $currentBalance,
+            'data' => $payload['data'],
+            'rows' => $payload['rows'] ?? [],
+            'stats' => $payload['stats'] ?? null,
+            'students_options' => [],
+            'created_at' => time(),
+            'expires_at' => time() + self::DRAFT_TTL_SECONDS,
+        ];
+
+        $this->storeDraft($draft);
+
+        return [
+            'success' => true,
+            'draft' => $this->formatClientDraft($draft),
+        ];
+    }
+
+    /**
+     * Retrieve a draft strictly scoped to its authenticated owner.
+     */
+    public function getOwnedDraft(string $draftId, User $user): ?array
+    {
+        if (!$this->isValidUuid($draftId)) {
+            return null;
+        }
+
+        $draft = Cache::get($this->draftCacheKey($draftId));
+        if (!is_array($draft)) {
+            return null;
+        }
+
+        if ((int) ($draft['user_id'] ?? 0) !== (int) $user->id) {
+            return null;
+        }
+
+        if (($draft['user_role'] ?? '') !== $user->role) {
+            return null;
+        }
+
+        return $draft;
+    }
+
+    /**
+     * Confirm and atomically execute a previously validated draft (single-use idempotent).
+     */
+    public function confirmDraft(string $draftId, User $user, array $overrides = []): array
+    {
+        if (!$this->isRoleAllowed($user->role) || !$this->isValidUuid($draftId)) {
+            return ['success' => false, 'status' => 403, 'error' => 'Permintaan konfirmasi draft tidak valid atau tidak diizinkan.'];
+        }
+
+        $lock = Cache::lock('chatbot_doc_confirm_' . $draftId, 10);
+        if (!$lock->get()) {
+            return ['success' => false, 'status' => 409, 'error' => 'Draft sedang diproses. Mohon tunggu sebentar.'];
+        }
+
+        try {
+            $draft = $this->getOwnedDraft($draftId, $user);
+            if (!$draft) {
+                return [
+                    'success' => false,
+                    'status' => 404,
+                    'error' => 'Draft tidak ditemukan, sudah dieksekusi, atau telah kedaluwarsa (batas 15 menit). Silakan unggah ulang.',
+                ];
+            }
+
+            $kind = (string) ($draft['kind'] ?? '');
+            if (!$this->isKindAllowedForRole($kind, $user->role)) {
+                $this->forgetDraft($draft);
+                return ['success' => false, 'status' => 403, 'error' => 'Aksi pada draft tidak sesuai wewenang role Anda.'];
+            }
+
+            switch ($kind) {
+                case 'single_transaction':
+                    $result = $this->executeSingleTransactionDraft($draft, $user, $overrides);
+                    break;
+                case 'single_dues':
+                    $result = $this->executeSingleDuesDraft($draft, $user, $overrides);
+                    break;
+                case 'batch_dues':
+                    $result = $this->executeBatchDuesDraft($draft, $user, $overrides);
+                    break;
+                case 'batch_transactions':
+                    $result = $this->executeBatchTransactionsDraft($draft, $user, $overrides);
+                    break;
+                case 'batch_users':
+                    $result = $this->executeBatchUsersDraft($draft, $user, $overrides);
+                    break;
+                default:
+                    $result = ['success' => false, 'status' => 422, 'error' => 'Tipe draft tidak dikenali.'];
+            }
+
+            if (!empty($result['success'])) {
+                Cache::forget($this->draftCacheKey($draftId));
+                if (!empty($draft['temp_path']) && empty($result['promoted_image'])) {
+                    $this->fileParser->deleteQuarantineFile($draft['temp_path']);
+                }
+            }
+
+            return $result;
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Cancel an active draft and remove its quarantined staging file.
+     */
+    public function cancelDraft(string $draftId, User $user): array
+    {
+        $draft = $this->getOwnedDraft($draftId, $user);
+        if (!$draft) {
+            return ['success' => true, 'reply' => 'Draft sudah dibatalkan atau kedaluwarsa. Tidak ada perubahan data.'];
+        }
+
+        $this->forgetDraft($draft);
+        return ['success' => true, 'reply' => 'Draft berhasil dibatalkan dan berkas sementara telah dihapus. Tidak ada perubahan data.'];
+    }
+
+    private function executeSingleTransactionDraft(array $draft, User $user, array $overrides): array
+    {
+        $activeSemester = AcademicService::getActiveSemester();
+        $data = $draft['data'] ?? [];
+
+        $type = isset($overrides['type']) && in_array($overrides['type'], ['pemasukan', 'pengeluaran'], true)
+            ? $overrides['type']
+            : ($data['type'] ?? 'pengeluaran');
+
+        $amount = isset($overrides['amount'])
+            ? $this->parseAmount($overrides['amount'])
+            : (float) ($data['amount'] ?? 0);
+
+        $date = isset($overrides['date']) && trim((string) $overrides['date']) !== ''
+            ? $this->parseDateString((string) $overrides['date'])
+            : ($data['date'] ?? date('Y-m-d'));
+
+        $description = isset($overrides['description'])
+            ? trim((string) $overrides['description'])
+            : trim((string) ($data['description'] ?? ''));
+
+        if ($amount < 500 || $amount > 100000000) {
+            return ['success' => false, 'status' => 422, 'error' => 'Nominal transaksi harus antara Rp 500 hingga Rp 100.000.000.'];
+        }
+
+        if (!$date || !$this->isDateWithinAllowedRange($date)) {
+            return ['success' => false, 'status' => 422, 'error' => 'Tanggal transaksi tidak valid (harus rentang tahun 2024 sampai 2028).'];
+        }
+
+        if ($description === '' || mb_strlen($description) > 220) {
+            return ['success' => false, 'status' => 422, 'error' => 'Keterangan transaksi wajib diisi (maksimal 220 karakter).'];
+        }
+
+        if ($type === 'pengeluaran') {
+            $balance = $this->getSemesterBalance($activeSemester);
+            if ($amount > $balance) {
+                return [
+                    'success' => false,
+                    'status' => 422,
+                    'error' => 'Pengeluaran Rp ' . number_format($amount, 0, ',', '.')
+                        . ' melebihi saldo aktif ' . $activeSemester
+                        . ' (Rp ' . number_format($balance, 0, ',', '.') . '). Saldo tidak boleh minus.',
+                ];
+            }
+        }
+
+        $prefix = $draft['source'] === 'chatbot_lens' ? '[Via AI Lens] ' : '[Via AI Berkas] ';
+        $finalDescription = substr($prefix . $description, 0, 255);
+
+        $duplicate = KasTransaction::where('semester', $activeSemester)
+            ->where('type', $type)
+            ->where('amount', $amount)
+            ->whereDate('date', $date)
+            ->whereRaw('LOWER(TRIM(description)) = ?', [strtolower(trim($finalDescription))])
+            ->first();
+
+        if ($duplicate) {
+            return [
+                'success' => false,
+                'status' => 422,
+                'error' => "Transaksi serupa sudah tercatat pada {$date} sebesar Rp " . number_format($amount, 0, ',', '.') . " (ID #{$duplicate->id}). Ubah keterangan jika memang transaksi berbeda.",
+            ];
+        }
+
+        $promotedPath = null;
+        $transaction = null;
+
+        DB::transaction(function () use (
+            &$transaction,
+            &$promotedPath,
+            $user,
+            $type,
+            $amount,
+            $date,
+            $finalDescription,
+            $activeSemester,
+            $draft
+        ) {
+            if (!empty($draft['is_image']) && !empty($draft['temp_path'])) {
+                $promotedPath = $this->fileParser->promoteImageToPublicNotes($draft['temp_path']);
+            }
+
+            $transaction = KasTransaction::create([
+                'user_id' => $user->id,
+                'type' => $type,
+                'amount' => $amount,
+                'date' => $date,
+                'description' => $finalDescription,
+                'semester' => $activeSemester,
+                'tahun_ajaran' => AcademicService::getTahunAjaran($activeSemester),
+                'proof_image' => $promotedPath,
+            ]);
+        });
+
+        AuditLog::record(
+            'catat_transaksi',
+            "Mencatat {$type} sebesar Rp " . number_format($amount, 0, ',', '.') . " ({$finalDescription}) dari validasi Gemini Vision",
+            $user,
+            $draft['source'],
+            [
+                'transaction_id' => $transaction->id,
+                'type' => $type,
+                'amount' => $amount,
+                'date' => $date,
+                'semester' => $activeSemester,
+                'proof_image' => $promotedPath,
+                'file_hash' => $draft['file_hash'],
+                'normalized_hash' => $draft['normalized_hash'],
+                'original_name' => $draft['original_name'],
+                'ai_model' => $draft['ai_model'],
+            ]
+        );
+
+        $newSaldo = $this->getSemesterBalance($activeSemester);
+        $label = $type === 'pemasukan' ? 'Pemasukan' : 'Pengeluaran';
+        $proofNote = $promotedPath ? "\n- Bukti Nota: Tersimpan resmi di arsip dan buku kas" : '';
+
+        return [
+            'success' => true,
+            'action_executed' => true,
+            'promoted_image' => (bool) $promotedPath,
+            'created_count' => 1,
+            'reply' => "Transaksi berhasil disimpan oleh Bendahara ({$user->name}).\n"
+                . "- ID Transaksi: **#{$transaction->id}** ({$label})\n"
+                . "- Nominal: **Rp " . number_format($amount, 0, ',', '.') . "**\n"
+                . "- Tanggal: {$date}\n"
+                . "- Keterangan: {$description}{$proofNote}\n"
+                . "- Saldo Kas Aktif ({$activeSemester}): **Rp " . number_format($newSaldo, 0, ',', '.') . "**",
+        ];
+    }
+
+    private function executeSingleDuesDraft(array $draft, User $user, array $overrides): array
+    {
+        $activeSemester = AcademicService::getActiveSemester();
+        $data = $draft['data'] ?? [];
+        $rate = AcademicService::getDuesRatePerWeek();
+
+        $studentId = isset($overrides['student_id']) ? (int) $overrides['student_id'] : (int) ($data['student_id'] ?? 0);
+        $student = $studentId > 0 ? User::find($studentId) : null;
+        if (!$student) {
+            return ['success' => false, 'status' => 422, 'error' => 'Pilih mahasiswa yang sah terlebih dahulu sebelum menyimpan iuran.'];
+        }
+
+        $month = isset($overrides['month']) ? (int) $overrides['month'] : (int) ($data['month'] ?? now()->month);
+        $year = isset($overrides['year']) ? (int) $overrides['year'] : (int) ($data['year'] ?? now()->year);
+        if ($month < 1 || $month > 12 || $year < AcademicService::TAHUN_AWAL || $year > AcademicService::TAHUN_AKHIR) {
+            return ['success' => false, 'status' => 422, 'error' => 'Bulan atau tahun periode iuran tidak valid.'];
+        }
+
+        $rawWeeks = isset($overrides['weeks']) ? $overrides['weeks'] : ($data['weeks'] ?? []);
+        $requestedWeeks = $this->normalizeWeeksInput($rawWeeks);
+        if (empty($requestedWeeks)) {
+            return ['success' => false, 'status' => 422, 'error' => 'Pilih minimal 1 minggu iuran (Minggu 1 sampai 4).'];
+        }
+
+        $alreadyPaid = $this->getPaidWeeksForStudent($student->id, $activeSemester, $month, $year);
+        $weeksToPay = array_values(array_diff($requestedWeeks, $alreadyPaid));
+        sort($weeksToPay);
+
+        if (empty($weeksToPay)) {
+            return [
+                'success' => false,
+                'status' => 422,
+                'error' => "Minggu yang dipilih untuk {$student->name} sudah berstatus Lunas pada bulan ini.",
+            ];
+        }
+
+        $amount = count($weeksToPay) * $rate;
+        $date = isset($overrides['date']) && trim((string) $overrides['date']) !== ''
+            ? $this->parseDateString((string) $overrides['date'])
+            : ($data['date'] ?? date('Y-m-d'));
+        if (!$date || !$this->isDateWithinAllowedRange($date)) {
+            $date = date('Y-m-d');
+        }
+
+        $weeksLabel = implode(', ', array_map(function ($w) {
+            return 'Mg ' . $w;
+        }, $weeksToPay));
+        $prefix = $draft['source'] === 'chatbot_lens' ? '[Via AI Lens] ' : '[Via AI Berkas] ';
+        $description = substr("{$prefix}Iuran Kas: {$student->name} ({$weeksLabel} Bln {$month}/{$year} - {$activeSemester})", 0, 255);
+
+        $promotedPath = null;
+        $tx = null;
+
+        DB::transaction(function () use (
+            &$tx,
+            &$promotedPath,
+            $student,
+            $amount,
+            $date,
+            $description,
+            $activeSemester,
+            $weeksToPay,
+            $month,
+            $year,
+            $draft
+        ) {
+            if (!empty($draft['is_image']) && !empty($draft['temp_path'])) {
+                $promotedPath = $this->fileParser->promoteImageToPublicNotes($draft['temp_path']);
+            }
+
+            $tx = KasTransaction::create([
+                'user_id' => $student->id,
+                'type' => 'pemasukan',
+                'amount' => $amount,
+                'date' => $date,
+                'description' => $description,
+                'semester' => $activeSemester,
+                'tahun_ajaran' => AcademicService::getTahunAjaran($activeSemester),
+                'proof_image' => $promotedPath,
+            ]);
+
+            foreach ($weeksToPay as $wk) {
+                DuesPayment::updateOrCreate(
+                    [
+                        'user_id' => $student->id,
+                        'week_number' => $wk,
+                        'month' => $month,
+                        'year' => $year,
+                        'semester' => $activeSemester,
+                    ],
+                    [
+                        'kas_transaction_id' => $tx->id,
+                        'status' => 'lunas',
+                    ]
+                );
+            }
+        });
+
+        $namaBulan = AcademicService::getNamaBulan($month);
+        AuditLog::record(
+            'bayar_iuran',
+            "Mencatat iuran {$student->name} (NPM: {$student->npm}) {$weeksLabel} {$namaBulan} {$year} sebesar Rp " . number_format($amount, 0, ',', '.') . " via validasi bukti Gemini Vision",
+            $user,
+            $draft['source'],
+            [
+                'transaction_id' => $tx->id,
+                'student_id' => $student->id,
+                'weeks' => $weeksToPay,
+                'amount' => $amount,
+                'semester' => $activeSemester,
+                'proof_image' => $promotedPath,
+                'file_hash' => $draft['file_hash'],
+                'normalized_hash' => $draft['normalized_hash'],
+                'original_name' => $draft['original_name'],
+                'ai_model' => $draft['ai_model'],
+            ]
+        );
+
+        $newSaldo = $this->getSemesterBalance($activeSemester);
+        $proofNote = $promotedPath ? "\n- Bukti Transfer: Tersimpan resmi di arsip dan buku kas" : '';
+
+        return [
+            'success' => true,
+            'action_executed' => true,
+            'promoted_image' => (bool) $promotedPath,
+            'created_count' => 1,
+            'reply' => "Pembayaran iuran berhasil dicatat oleh Bendahara ({$user->name}).\n"
+                . "- ID Transaksi: **#{$tx->id}** | Nominal: **Rp " . number_format($amount, 0, ',', '.') . "**\n"
+                . "- Mahasiswa: **{$student->name}** (NPM: {$student->npm})\n"
+                . "- Status Lunas: **Minggu ke-" . implode(', ', $weeksToPay) . "** ({$namaBulan} {$year}, {$activeSemester}){$proofNote}\n"
+                . "- Saldo Kas Aktif: **Rp " . number_format($newSaldo, 0, ',', '.') . "**",
+        ];
+    }
+
+    private function executeBatchDuesDraft(array $draft, User $user, array $overrides): array
+    {
+        $activeSemester = AcademicService::getActiveSemester();
+        $rate = AcademicService::getDuesRatePerWeek();
+        $rows = is_array($draft['rows'] ?? null) ? $draft['rows'] : [];
+        $selectedIndices = $this->resolveSelectedRowIndices($rows, $overrides);
+
+        $plans = [];
+        foreach ($selectedIndices as $idx) {
+            $row = $rows[$idx] ?? null;
+            if (!$row || ($row['status'] ?? '') !== 'ready') {
+                continue;
+            }
+            $student = User::find((int) ($row['student_id'] ?? 0));
+            if (!$student) {
+                continue;
+            }
+            $month = (int) ($row['month'] ?? now()->month);
+            $year = (int) ($row['year'] ?? now()->year);
+            $alreadyPaid = $this->getPaidWeeksForStudent($student->id, $activeSemester, $month, $year);
+            $weeksToPay = array_values(array_diff($this->normalizeWeeksInput($row['weeks'] ?? []), $alreadyPaid));
+            sort($weeksToPay);
+            if (empty($weeksToPay)) {
+                continue;
+            }
+            $plans[] = [
+                'student' => $student,
+                'weeks' => $weeksToPay,
+                'month' => $month,
+                'year' => $year,
+                'amount' => count($weeksToPay) * $rate,
+            ];
+        }
+
+        if (empty($plans)) {
+            return ['success' => false, 'status' => 422, 'error' => 'Tidak ada baris iuran valid yang dipilih atau semua minggu sudah lunas.'];
+        }
+
+        $promotedPath = null;
+        $recorded = [];
+
+        DB::transaction(function () use (&$recorded, &$promotedPath, $plans, $activeSemester, $draft) {
+            if (!empty($draft['is_image']) && !empty($draft['temp_path'])) {
+                $promotedPath = $this->fileParser->promoteImageToPublicNotes($draft['temp_path']);
+            }
+
+            $prefix = $draft['source'] === 'chatbot_lens' ? '[Via AI Lens] ' : '[Via AI Berkas] ';
+            foreach ($plans as $plan) {
+                $st = $plan['student'];
+                $weeksLabel = implode(', ', array_map(function ($w) {
+                    return 'Mg ' . $w;
+                }, $plan['weeks']));
+                $desc = substr("{$prefix}Iuran Kas: {$st->name} ({$weeksLabel} Bln {$plan['month']}/{$plan['year']} - {$activeSemester})", 0, 255);
+
+                $tx = KasTransaction::create([
+                    'user_id' => $st->id,
+                    'type' => 'pemasukan',
+                    'amount' => $plan['amount'],
+                    'date' => Carbon::today()->format('Y-m-d'),
+                    'description' => $desc,
+                    'semester' => $activeSemester,
+                    'tahun_ajaran' => AcademicService::getTahunAjaran($activeSemester),
+                    'proof_image' => $promotedPath,
+                ]);
+
+                foreach ($plan['weeks'] as $wk) {
+                    DuesPayment::updateOrCreate(
+                        [
+                            'user_id' => $st->id,
+                            'week_number' => $wk,
+                            'month' => $plan['month'],
+                            'year' => $plan['year'],
+                            'semester' => $activeSemester,
+                        ],
+                        [
+                            'kas_transaction_id' => $tx->id,
+                            'status' => 'lunas',
+                        ]
+                    );
+                }
+
+                $recorded[] = [
+                    'tx_id' => $tx->id,
+                    'student_id' => $st->id,
+                    'name' => $st->name,
+                    'npm' => $st->npm,
+                    'weeks' => $plan['weeks'],
+                    'amount' => $plan['amount'],
+                ];
+            }
+        });
+
+        $totalAmount = 0;
+        $lines = [];
+        foreach ($recorded as $rec) {
+            $totalAmount += $rec['amount'];
+            $lines[] = "- **#{$rec['tx_id']}** {$rec['name']} ({$rec['npm']}): Minggu " . implode(', ', $rec['weeks']) . ' (Rp ' . number_format($rec['amount'], 0, ',', '.') . ')';
+        }
+
+        AuditLog::record(
+            'bayar_iuran',
+            'Impor massal iuran ' . count($recorded) . ' mahasiswa total Rp ' . number_format($totalAmount, 0, ',', '.') . ' dari ' . $draft['original_name'],
+            $user,
+            $draft['source'],
+            [
+                'count' => count($recorded),
+                'total_amount' => $totalAmount,
+                'transaction_ids' => array_column($recorded, 'tx_id'),
+                'file_hash' => $draft['file_hash'],
+                'normalized_hash' => $draft['normalized_hash'],
+                'original_name' => $draft['original_name'],
+                'ai_model' => $draft['ai_model'],
+            ]
+        );
+
+        $newSaldo = $this->getSemesterBalance($activeSemester);
+        $previewLines = array_slice($lines, 0, 12);
+        if (count($lines) > 12) {
+            $previewLines[] = '- ...dan ' . (count($lines) - 12) . ' mahasiswa lainnya.';
+        }
+
+        return [
+            'success' => true,
+            'action_executed' => true,
+            'promoted_image' => (bool) $promotedPath,
+            'created_count' => count($recorded),
+            'reply' => 'Impor iuran berhasil untuk **' . count($recorded) . " mahasiswa** oleh Bendahara ({$user->name}).\n"
+                . implode("\n", $previewLines) . "\n"
+                . '- Total Pemasukan: **Rp ' . number_format($totalAmount, 0, ',', '.') . "**\n"
+                . '- Saldo Kas Aktif (' . $activeSemester . '): **Rp ' . number_format($newSaldo, 0, ',', '.') . '**',
+        ];
+    }
+
+    private function executeBatchTransactionsDraft(array $draft, User $user, array $overrides): array
+    {
+        $activeSemester = AcademicService::getActiveSemester();
+        $rows = is_array($draft['rows'] ?? null) ? $draft['rows'] : [];
+        $selectedIndices = $this->resolveSelectedRowIndices($rows, $overrides);
+
+        $toInsert = [];
+        $simulatedBalance = $this->getSemesterBalance($activeSemester);
+        $prefix = $draft['source'] === 'chatbot_lens' ? '[Via AI Lens] ' : '[Via AI Berkas] ';
+
+        foreach ($selectedIndices as $idx) {
+            $row = $rows[$idx] ?? null;
+            if (!$row || ($row['status'] ?? '') !== 'ready') {
+                continue;
+            }
+            $type = $row['type'] === 'pemasukan' ? 'pemasukan' : 'pengeluaran';
+            $amount = (float) ($row['amount'] ?? 0);
+            $date = (string) ($row['date'] ?? date('Y-m-d'));
+            $desc = substr($prefix . trim((string) ($row['description'] ?? 'Transaksi kas')), 0, 255);
+
+            if ($amount < 500 || !$this->isDateWithinAllowedRange($date)) {
+                continue;
+            }
+
+            if ($type === 'pengeluaran' && $amount > $simulatedBalance) {
+                return [
+                    'success' => false,
+                    'status' => 422,
+                    'error' => "Baris #" . ($idx + 1) . " ({$row['description']}) menyebabkan saldo kas defisit. Batalkan baris tersebut atau pastikan pemasukan dicatat terlebih dahulu.",
+                ];
+            }
+
+            $simulatedBalance += ($type === 'pemasukan' ? $amount : -$amount);
+            $toInsert[] = [
+                'type' => $type,
+                'amount' => $amount,
+                'date' => $date,
+                'description' => $desc,
+            ];
+        }
+
+        if (empty($toInsert)) {
+            return ['success' => false, 'status' => 422, 'error' => 'Tidak ada baris transaksi valid yang dipilih untuk disimpan.'];
+        }
+
+        $promotedPath = null;
+        $createdIds = [];
+
+        DB::transaction(function () use (&$createdIds, &$promotedPath, $toInsert, $user, $activeSemester, $draft) {
+            if (!empty($draft['is_image']) && !empty($draft['temp_path'])) {
+                $promotedPath = $this->fileParser->promoteImageToPublicNotes($draft['temp_path']);
+            }
+
+            foreach ($toInsert as $item) {
+                $tx = KasTransaction::create([
+                    'user_id' => $user->id,
+                    'type' => $item['type'],
+                    'amount' => $item['amount'],
+                    'date' => $item['date'],
+                    'description' => $item['description'],
+                    'semester' => $activeSemester,
+                    'tahun_ajaran' => AcademicService::getTahunAjaran($activeSemester),
+                    'proof_image' => $promotedPath,
+                ]);
+                $createdIds[] = $tx->id;
+            }
+        });
+
+        AuditLog::record(
+            'catat_transaksi',
+            'Impor massal ' . count($createdIds) . ' transaksi kas dari ' . $draft['original_name'],
+            $user,
+            $draft['source'],
+            [
+                'count' => count($createdIds),
+                'transaction_ids' => $createdIds,
+                'semester' => $activeSemester,
+                'file_hash' => $draft['file_hash'],
+                'normalized_hash' => $draft['normalized_hash'],
+                'original_name' => $draft['original_name'],
+                'ai_model' => $draft['ai_model'],
+            ]
+        );
+
+        $newSaldo = $this->getSemesterBalance($activeSemester);
+        return [
+            'success' => true,
+            'action_executed' => true,
+            'promoted_image' => (bool) $promotedPath,
+            'created_count' => count($createdIds),
+            'reply' => 'Berhasil menyimpan **' . count($createdIds) . " transaksi kas** dari {$draft['original_name']}.\n"
+                . '- Saldo Kas Aktif (' . $activeSemester . '): **Rp ' . number_format($newSaldo, 0, ',', '.') . '**',
+        ];
+    }
+
+    private function executeBatchUsersDraft(array $draft, User $user, array $overrides): array
+    {
+        $rows = is_array($draft['rows'] ?? null) ? $draft['rows'] : [];
+        $selectedIndices = $this->resolveSelectedRowIndices($rows, $overrides);
+        $activeSemester = AcademicService::getActiveSemester();
+
+        $toCreate = [];
+        $seenNpms = [];
+        $seenNames = [];
+
+        foreach ($selectedIndices as $idx) {
+            $row = $rows[$idx] ?? null;
+            if (!$row || ($row['status'] ?? '') !== 'ready') {
+                continue;
+            }
+
+            $name = ucwords(strtolower(trim((string) ($row['name'] ?? ''))));
+            $npm = trim((string) ($row['npm'] ?? ''));
+            $role = in_array($row['role'] ?? 'mahasiswa', ['mahasiswa', 'bendahara', 'ketua'], true)
+                ? $row['role']
+                : 'mahasiswa';
+            $semester = in_array($row['semester'] ?? '', AcademicService::SEMESTERS, true)
+                ? $row['semester']
+                : $activeSemester;
+            $rawPw = trim((string) ($row['password'] ?? ''));
+            $finalPw = strlen($rawPw) >= 6 ? $rawPw : $npm;
+
+            if ($name === '' || strlen($npm) < 3 || strlen($npm) > 30 || preg_match('/\s/', $npm)) {
+                continue;
+            }
+
+            $lowerName = strtolower($name);
+            if (isset($seenNpms[$npm]) || isset($seenNames[$lowerName])) {
+                continue;
+            }
+
+            if (User::where('npm', $npm)->exists()) {
+                continue;
+            }
+
+            if (User::whereRaw('LOWER(TRIM(name)) = ?', [$lowerName])->exists()) {
+                continue;
+            }
+
+            $seenNpms[$npm] = true;
+            $seenNames[$lowerName] = true;
+
+            $toCreate[] = [
+                'name' => $name,
+                'npm' => $npm,
+                'role' => $role,
+                'semester' => $semester,
+                'password' => $finalPw,
+            ];
+        }
+
+        if (empty($toCreate)) {
+            return [
+                'success' => false,
+                'status' => 422,
+                'error' => 'Tidak ada akun mahasiswa baru yang valid untuk ditambahkan (semua sudah terdaftar atau tidak dipilih).',
+            ];
+        }
+
+        $createdUsers = [];
+        DB::transaction(function () use (&$createdUsers, $toCreate) {
+            foreach ($toCreate as $item) {
+                $newUser = User::create([
+                    'name' => $item['name'],
+                    'npm' => $item['npm'],
+                    'email' => $item['npm'] . '@mail.upstegal.ac.id',
+                    'password' => Hash::make($item['password']),
+                    'role' => $item['role'],
+                    'semester' => $item['semester'],
+                    'status_akademik' => 'Aktif',
+                    'tahun_ajaran' => AcademicService::getTahunAjaran($item['semester']),
+                ]);
+                $createdUsers[] = $newUser;
+            }
+        });
+
+        $actorLabel = $user->role === 'admin' ? 'Super Admin' : 'Ketua Kelas';
+        AuditLog::record(
+            'tambah_akun',
+            'Mendaftarkan massal ' . count($createdUsers) . ' akun mahasiswa dari ' . $draft['original_name'],
+            $user,
+            $draft['source'],
+            [
+                'count' => count($createdUsers),
+                'user_ids' => array_map(function ($u) {
+                    return $u->id;
+                }, $createdUsers),
+                'npms' => array_map(function ($u) {
+                    return $u->npm;
+                }, $createdUsers),
+                'file_hash' => $draft['file_hash'],
+                'normalized_hash' => $draft['normalized_hash'],
+                'original_name' => $draft['original_name'],
+                'ai_model' => $draft['ai_model'],
+            ]
+        );
+
+        $lines = [];
+        foreach (array_slice($createdUsers, 0, 12) as $u) {
+            $lines[] = "- **{$u->name}** (NPM: `{$u->npm}`, {$u->semester})";
+        }
+        if (count($createdUsers) > 12) {
+            $lines[] = '- ...dan ' . (count($createdUsers) - 12) . ' akun lainnya.';
+        }
+
+        return [
+            'success' => true,
+            'action_executed' => true,
+            'promoted_image' => false,
+            'created_count' => count($createdUsers),
+            'reply' => 'Berhasil mendaftarkan **' . count($createdUsers) . " akun baru** oleh {$actorLabel} ({$user->name}).\n"
+                . implode("\n", $lines) . "\n"
+                . '- Kata sandi awal default mengikuti NPM (kecuali diisi khusus pada berkas).',
+        ];
+    }
+
+    private function prepareSingleTransactionPayload(
+        string $defaultType,
+        array $extracted,
+        string $activeSemester,
+        float $currentBalance
+    ): array {
+        $type = in_array($extracted['type'] ?? '', ['pemasukan', 'pengeluaran'], true)
+            ? $extracted['type']
+            : $defaultType;
+        $amount = $this->parseAmount($extracted['amount'] ?? 0);
+        $date = $this->parseDateString((string) ($extracted['date'] ?? '')) ?: date('Y-m-d');
+        if (!$this->isDateWithinAllowedRange($date)) {
+            $date = date('Y-m-d');
+        }
+
+        $desc = trim((string) ($extracted['description'] ?? ''));
+        $merchant = trim((string) ($extracted['merchant'] ?? ''));
+        if ($desc === '' && $merchant !== '') {
+            $desc = ($type === 'pengeluaran' ? 'Belanja di ' : 'Pemasukan dari ') . $merchant;
+        }
+        if ($desc === '') {
+            $desc = $type === 'pengeluaran' ? 'Pengeluaran kas sesuai nota' : 'Pemasukan kas sesuai bukti';
+        }
+        $desc = substr($desc, 0, 200);
+
+        $warnings = [];
+        if ($amount < 500) {
+            $warnings[] = 'Nominal belum terbaca jelas (di bawah Rp 500). Silakan isi nominal yang benar sebelum konfirmasi.';
+        }
+        if ($type === 'pengeluaran' && $amount > $currentBalance) {
+            $warnings[] = 'Nominal pengeluaran (Rp ' . number_format($amount, 0, ',', '.')
+                . ') melebihi saldo kas aktif (Rp ' . number_format($currentBalance, 0, ',', '.') . ').';
+        }
+
+        return [
+            'kind' => 'single_transaction',
+            'title' => $type === 'pengeluaran' ? 'Draft Pengeluaran Kas dari Nota' : 'Draft Pemasukan Kas dari Bukti',
+            'data' => [
+                'type' => $type,
+                'amount' => (int) round($amount),
+                'date' => $date,
+                'description' => $desc,
+                'merchant' => $merchant,
+                'semester' => $activeSemester,
+            ],
+            'warnings' => $warnings,
+        ];
+    }
+
+    private function prepareSingleDuesPayload(array $extracted, string $activeSemester, int $duesRate): array
+    {
+        $studentQuery = trim((string) ($extracted['student_query'] ?? ''));
+        $matchedStudent = $studentQuery !== '' ? $this->findStudentByQuery($studentQuery) : null;
+
+        $month = (int) ($extracted['month'] ?? now()->month);
+        if ($month < 1 || $month > 12) {
+            $month = (int) now()->month;
+        }
+        $year = (int) ($extracted['year'] ?? now()->year);
+        if ($year < AcademicService::TAHUN_AWAL || $year > AcademicService::TAHUN_AKHIR) {
+            $year = (int) now()->year;
+        }
+
+        $date = $this->parseDateString((string) ($extracted['date'] ?? '')) ?: date('Y-m-d');
+        if (!$this->isDateWithinAllowedRange($date)) {
+            $date = date('Y-m-d');
+        }
+
+        $amount = $this->parseAmount($extracted['amount'] ?? 0);
+        $alreadyPaid = $matchedStudent
+            ? $this->getPaidWeeksForStudent($matchedStudent->id, $activeSemester, $month, $year)
+            : [];
+        $unpaidWeeks = array_values(array_diff([1, 2, 3, 4], $alreadyPaid));
+
+        $weeks = $this->normalizeWeeksInput($extracted['weeks'] ?? []);
+        if (empty($weeks) && $amount >= $duesRate && $duesRate > 0) {
+            $count = max(1, min(4, (int) round($amount / $duesRate)));
+            $weeks = !empty($unpaidWeeks) ? array_slice($unpaidWeeks, 0, $count) : range(1, $count);
+        } elseif (empty($weeks)) {
+            $weeks = !empty($unpaidWeeks) ? [$unpaidWeeks[0]] : [AcademicService::getRealActiveWeek()];
+        } else {
+            $filtered = array_values(array_diff($weeks, $alreadyPaid));
+            if (!empty($filtered)) {
+                $weeks = $filtered;
+            }
+        }
+
+        $warnings = [];
+        if (!$matchedStudent) {
+            $warnings[] = $studentQuery !== ''
+                ? "Nama/NPM '{$studentQuery}' belum cocok otomatis. Pilih mahasiswa pada daftar di bawah."
+                : 'Nama mahasiswa tidak terbaca jelas pada bukti transfer. Pilih mahasiswa secara manual.';
+        }
+        if ($matchedStudent && empty(array_diff($weeks, $alreadyPaid))) {
+            $warnings[] = "Semua minggu terpilih untuk {$matchedStudent->name} sudah berstatus Lunas pada bulan ini.";
+        }
+
+        $studentsOptions = User::orderBy('name')->get(['id', 'name', 'npm'])->map(function ($u) {
+            return [
+                'id' => $u->id,
+                'name' => $u->name,
+                'npm' => $u->npm,
+            ];
+        })->toArray();
+
+        return [
+            'kind' => 'single_dues',
+            'title' => 'Draft Pembayaran Iuran Kas',
+            'data' => [
+                'student_id' => $matchedStudent ? $matchedStudent->id : null,
+                'student_name' => $matchedStudent ? $matchedStudent->name : $studentQuery,
+                'student_npm' => $matchedStudent ? $matchedStudent->npm : '',
+                'weeks' => $weeks,
+                'already_paid_weeks' => $alreadyPaid,
+                'month' => $month,
+                'year' => $year,
+                'date' => $date,
+                'detected_amount' => (int) round($amount),
+                'calculated_amount' => count($weeks) * $duesRate,
+            ],
+            'students_options' => $studentsOptions,
+            'warnings' => $warnings,
+        ];
+    }
+
+    private function prepareBatchDuesPayload(array $rawRows, array $meta, string $activeSemester, int $duesRate): array
+    {
+        $defaultMonth = (int) ($meta['month'] ?? now()->month);
+        if ($defaultMonth < 1 || $defaultMonth > 12) {
+            $defaultMonth = (int) now()->month;
+        }
+        $defaultYear = (int) ($meta['year'] ?? now()->year);
+        if ($defaultYear < AcademicService::TAHUN_AWAL || $defaultYear > AcademicService::TAHUN_AKHIR) {
+            $defaultYear = (int) now()->year;
+        }
+
+        $validatedRows = [];
+        $readyCount = 0;
+        $skipCount = 0;
+        $errorCount = 0;
+        $totalAmount = 0;
+
+        foreach (array_slice($rawRows, 0, self::MAX_BATCH_ITEMS) as $idx => $row) {
+            $npm = trim((string) ($row['npm'] ?? ''));
+            $name = trim((string) ($row['name'] ?? ''));
+            $student = null;
+            if ($npm !== '') {
+                $student = User::where('npm', $npm)->first();
+            }
+            if (!$student && $name !== '') {
+                $student = $this->findStudentByQuery($name);
+            }
+
+            $month = (int) ($row['month'] ?? $defaultMonth);
+            if ($month < 1 || $month > 12) {
+                $month = $defaultMonth;
+            }
+            $year = (int) ($row['year'] ?? $defaultYear);
+            if ($year < AcademicService::TAHUN_AWAL || $year > AcademicService::TAHUN_AKHIR) {
+                $year = $defaultYear;
+            }
+
+            $rawWeeks = $this->normalizeWeeksInput($row['weeks'] ?? []);
+            $rowAmount = $this->parseAmount($row['amount'] ?? 0);
+
+            if (!$student) {
+                $errorCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => 'Mahasiswa tidak ditemukan di database',
+                    'student_id' => null,
+                    'name' => $name !== '' ? $name : '(Tanpa nama)',
+                    'npm' => $npm,
+                    'weeks' => $rawWeeks,
+                    'month' => $month,
+                    'year' => $year,
+                    'amount' => 0,
+                ];
+                continue;
+            }
+
+            $alreadyPaid = $this->getPaidWeeksForStudent($student->id, $activeSemester, $month, $year);
+            $unpaid = array_values(array_diff([1, 2, 3, 4], $alreadyPaid));
+
+            if (empty($rawWeeks) && $rowAmount >= $duesRate && $duesRate > 0) {
+                $count = max(1, min(4, (int) round($rowAmount / $duesRate)));
+                $rawWeeks = array_slice($unpaid, 0, $count);
+            }
+
+            if (empty($rawWeeks)) {
+                $errorCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => 'Minggu iuran atau nominal belum terbaca',
+                    'student_id' => $student->id,
+                    'name' => $student->name,
+                    'npm' => $student->npm,
+                    'weeks' => [],
+                    'month' => $month,
+                    'year' => $year,
+                    'amount' => 0,
+                ];
+                continue;
+            }
+
+            $weeksToPay = array_values(array_diff($rawWeeks, $alreadyPaid));
+            sort($weeksToPay);
+
+            if (empty($weeksToPay)) {
+                $skipCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'skip',
+                    'reason' => 'Minggu ' . implode(',', $rawWeeks) . ' sudah lunas',
+                    'student_id' => $student->id,
+                    'name' => $student->name,
+                    'npm' => $student->npm,
+                    'weeks' => $rawWeeks,
+                    'month' => $month,
+                    'year' => $year,
+                    'amount' => 0,
+                ];
+                continue;
+            }
+
+            $calcAmount = count($weeksToPay) * $duesRate;
+            $readyCount++;
+            $totalAmount += $calcAmount;
+
+            $validatedRows[] = [
+                'index' => $idx,
+                'status' => 'ready',
+                'reason' => 'Siap dicatat (' . count($weeksToPay) . ' minggu)',
+                'student_id' => $student->id,
+                'name' => $student->name,
+                'npm' => $student->npm,
+                'weeks' => $weeksToPay,
+                'month' => $month,
+                'year' => $year,
+                'amount' => $calcAmount,
+            ];
+        }
+
+        return [
+            'kind' => 'batch_dues',
+            'title' => 'Draft Impor Iuran Kas Massal',
+            'data' => [
+                'month' => $defaultMonth,
+                'year' => $defaultYear,
+                'total_amount' => $totalAmount,
+            ],
+            'rows' => $validatedRows,
+            'stats' => [
+                'total' => count($validatedRows),
+                'ready' => $readyCount,
+                'skip' => $skipCount,
+                'error' => $errorCount,
+                'total_amount' => $totalAmount,
+            ],
+            'warnings' => $readyCount === 0 ? ['Tidak ada baris iuran baru yang siap disimpan.'] : [],
+        ];
+    }
+
+    private function prepareBatchTransactionPayload(array $rawRows, string $activeSemester, float $currentBalance): array
+    {
+        $validatedRows = [];
+        $readyCount = 0;
+        $skipCount = 0;
+        $errorCount = 0;
+        $runningBalance = $currentBalance;
+
+        foreach (array_slice($rawRows, 0, self::MAX_BATCH_ITEMS) as $idx => $row) {
+            $rawType = strtolower(trim((string) ($row['type'] ?? '')));
+            $type = 'pengeluaran';
+            if (in_array($rawType, ['pemasukan', 'masuk', 'in', 'debit', 'income', 'credit'], true)) {
+                $type = 'pemasukan';
+            } elseif (in_array($rawType, ['pengeluaran', 'keluar', 'out', 'expense', 'belanja'], true)) {
+                $type = 'pengeluaran';
+            }
+
+            $amount = $this->parseAmount($row['amount'] ?? 0);
+            $date = $this->parseDateString((string) ($row['date'] ?? '')) ?: date('Y-m-d');
+            $desc = substr(trim((string) ($row['description'] ?? '')), 0, 200);
+
+            if ($amount < 500 || $desc === '') {
+                $errorCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => $amount < 500 ? 'Nominal minimal Rp 500' : 'Keterangan kosong',
+                    'type' => $type,
+                    'amount' => (int) round($amount),
+                    'date' => $date,
+                    'description' => $desc !== '' ? $desc : '(Tanpa keterangan)',
+                ];
+                continue;
+            }
+
+            if (!$this->isDateWithinAllowedRange($date)) {
+                $errorCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => 'Tanggal di luar rentang 2024-2028',
+                    'type' => $type,
+                    'amount' => (int) round($amount),
+                    'date' => $date,
+                    'description' => $desc,
+                ];
+                continue;
+            }
+
+            if ($type === 'pengeluaran' && $amount > $runningBalance) {
+                $errorCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => 'Melebihi sisa saldo (Rp ' . number_format($runningBalance, 0, ',', '.') . ')',
+                    'type' => $type,
+                    'amount' => (int) round($amount),
+                    'date' => $date,
+                    'description' => $desc,
+                ];
+                continue;
+            }
+
+            $runningBalance += ($type === 'pemasukan' ? $amount : -$amount);
+            $readyCount++;
+            $validatedRows[] = [
+                'index' => $idx,
+                'status' => 'ready',
+                'reason' => 'Siap disimpan',
+                'type' => $type,
+                'amount' => (int) round($amount),
+                'date' => $date,
+                'description' => $desc,
+            ];
+        }
+
+        return [
+            'kind' => 'batch_transactions',
+            'title' => 'Draft Impor Transaksi Kas Massal',
+            'data' => [
+                'semester' => $activeSemester,
+            ],
+            'rows' => $validatedRows,
+            'stats' => [
+                'total' => count($validatedRows),
+                'ready' => $readyCount,
+                'skip' => $skipCount,
+                'error' => $errorCount,
+            ],
+            'warnings' => $readyCount === 0 ? ['Tidak ada baris transaksi valid yang siap disimpan.'] : [],
+        ];
+    }
+
+    private function prepareBatchUsersPayload(array $rawRows, string $activeSemester): array
+    {
+        $existingNpms = User::pluck('npm')->map(function ($v) {
+            return strtolower(trim((string) $v));
+        })->flip()->toArray();
+
+        $existingNames = User::pluck('name')->map(function ($v) {
+            return strtolower(trim((string) $v));
+        })->flip()->toArray();
+
+        $seenBatchNpm = [];
+        $seenBatchName = [];
+        $validatedRows = [];
+        $readyCount = 0;
+        $skipCount = 0;
+        $errorCount = 0;
+
+        foreach (array_slice($rawRows, 0, self::MAX_BATCH_ITEMS) as $idx => $row) {
+            $name = trim((string) ($row['name'] ?? ''));
+            $npm = preg_replace('/\s+/', '', trim((string) ($row['npm'] ?? '')));
+            $rawRole = strtolower(trim((string) ($row['role'] ?? 'mahasiswa')));
+            // Never permit privilege escalation to admin from untrusted uploaded files.
+            $role = in_array($rawRole, ['mahasiswa', 'bendahara', 'ketua'], true) ? $rawRole : 'mahasiswa';
+
+            $rawSem = trim((string) ($row['semester'] ?? ''));
+            $semester = $this->normalizeSemester($rawSem) ?: $activeSemester;
+            $password = trim((string) ($row['password'] ?? ''));
+
+            if ($name === '' || $npm === '') {
+                $errorCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => 'Nama atau NPM kosong',
+                    'name' => $name !== '' ? $name : '(Kosong)',
+                    'npm' => $npm !== '' ? $npm : '(Kosong)',
+                    'role' => $role,
+                    'semester' => $semester,
+                    'password' => '',
+                ];
+                continue;
+            }
+
+            if (strlen($npm) < 3 || strlen($npm) > 30 || mb_strlen($name) > 100) {
+                $errorCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => 'Format panjang Nama atau NPM tidak valid',
+                    'name' => $name,
+                    'npm' => $npm,
+                    'role' => $role,
+                    'semester' => $semester,
+                    'password' => '',
+                ];
+                continue;
+            }
+
+            $npmLower = strtolower($npm);
+            $nameLower = strtolower($name);
+
+            if (isset($existingNpms[$npmLower]) || isset($seenBatchNpm[$npmLower])) {
+                $skipCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'skip',
+                    'reason' => 'NPM sudah terdaftar / duplikat',
+                    'name' => ucwords(strtolower($name)),
+                    'npm' => $npm,
+                    'role' => $role,
+                    'semester' => $semester,
+                    'password' => '',
+                ];
+                continue;
+            }
+
+            if (isset($existingNames[$nameLower]) || isset($seenBatchName[$nameLower])) {
+                $skipCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'skip',
+                    'reason' => 'Nama sudah terdaftar / duplikat',
+                    'name' => ucwords(strtolower($name)),
+                    'npm' => $npm,
+                    'role' => $role,
+                    'semester' => $semester,
+                    'password' => '',
+                ];
+                continue;
+            }
+
+            $seenBatchNpm[$npmLower] = true;
+            $seenBatchName[$nameLower] = true;
+            $readyCount++;
+
+            $validatedRows[] = [
+                'index' => $idx,
+                'status' => 'ready',
+                'reason' => 'Siap didaftarkan',
+                'name' => ucwords(strtolower($name)),
+                'npm' => $npm,
+                'role' => $role,
+                'semester' => $semester,
+                'password' => strlen($password) >= 6 ? $password : '',
+            ];
+        }
+
+        return [
+            'kind' => 'batch_users',
+            'title' => 'Draft Pendaftaran Akun Mahasiswa',
+            'data' => [
+                'semester' => $activeSemester,
+            ],
+            'rows' => $validatedRows,
+            'stats' => [
+                'total' => count($validatedRows),
+                'ready' => $readyCount,
+                'skip' => $skipCount,
+                'error' => $errorCount,
+            ],
+            'warnings' => $readyCount === 0 ? ['Tidak ada akun mahasiswa baru yang siap didaftarkan.'] : [],
+        ];
+    }
+
+    private function detectSpreadsheetColumnsDeterministic(array $headers, string $userRole): array
+    {
+        $cols = [
+            'name' => null,
+            'npm' => null,
+            'weeks' => null,
+            'week_1' => null,
+            'week_2' => null,
+            'week_3' => null,
+            'week_4' => null,
+            'amount' => null,
+            'type' => null,
+            'date' => null,
+            'description' => null,
+            'month' => null,
+            'year' => null,
+            'role' => null,
+            'semester' => null,
+            'password' => null,
+        ];
+
+        foreach ($headers as $idx => $h) {
+            $norm = strtolower(preg_replace('/[^a-z0-9]+/i', '_', trim((string) $h)));
+            $norm = trim((string) $norm, '_');
+
+            if ($cols['npm'] === null && preg_match('/^(?:npm|nim|no_mahasiswa|nomor_pokok)$/', $norm)) {
+                $cols['npm'] = $idx;
+            } elseif ($cols['name'] === null && preg_match('/^(?:nama|nama_lengkap|nama_mahasiswa|mahasiswa|name|student)$/', $norm)) {
+                $cols['name'] = $idx;
+            } elseif ($cols['week_1'] === null && preg_match('/^(?:m1|mg1|mg_1|minggu1|minggu_1|w1|week_1)$/', $norm)) {
+                $cols['week_1'] = $idx;
+            } elseif ($cols['week_2'] === null && preg_match('/^(?:m2|mg2|mg_2|minggu2|minggu_2|w2|week_2)$/', $norm)) {
+                $cols['week_2'] = $idx;
+            } elseif ($cols['week_3'] === null && preg_match('/^(?:m3|mg3|mg_3|minggu3|minggu_3|w3|week_3)$/', $norm)) {
+                $cols['week_3'] = $idx;
+            } elseif ($cols['week_4'] === null && preg_match('/^(?:m4|mg4|mg_4|minggu4|minggu_4|w4|week_4)$/', $norm)) {
+                $cols['week_4'] = $idx;
+            } elseif ($cols['weeks'] === null && preg_match('/^(?:minggu|weeks|week|pekan|minggu_ke|jumlah_minggu)$/', $norm)) {
+                $cols['weeks'] = $idx;
+            } elseif ($cols['amount'] === null && preg_match('/^(?:nominal|jumlah|total|amount|bayar|harga|uang|rp|rupiah)$/', $norm)) {
+                $cols['amount'] = $idx;
+            } elseif ($cols['type'] === null && preg_match('/^(?:jenis|tipe|type|kategori|arus|mutasi)$/', $norm)) {
+                $cols['type'] = $idx;
+            } elseif ($cols['date'] === null && preg_match('/^(?:tanggal|tgl|date|waktu)$/', $norm)) {
+                $cols['date'] = $idx;
+            } elseif ($cols['description'] === null && preg_match('/^(?:keterangan|deskripsi|uraian|catatan|description|keperluan)$/', $norm)) {
+                $cols['description'] = $idx;
+            } elseif ($cols['month'] === null && preg_match('/^(?:bulan|bln|month)$/', $norm)) {
+                $cols['month'] = $idx;
+            } elseif ($cols['year'] === null && preg_match('/^(?:tahun|thn|year)$/', $norm)) {
+                $cols['year'] = $idx;
+            } elseif ($cols['role'] === null && preg_match('/^(?:role|peran|jabatan)$/', $norm)) {
+                $cols['role'] = $idx;
+            } elseif ($cols['semester'] === null && preg_match('/^(?:semester|smt)$/', $norm)) {
+                $cols['semester'] = $idx;
+            } elseif ($cols['password'] === null && preg_match('/^(?:password|sandi|kata_sandi)$/', $norm)) {
+                $cols['password'] = $idx;
+            }
+        }
+
+        if ($userRole === 'bendahara') {
+            $hasStudentCol = ($cols['name'] !== null || $cols['npm'] !== null);
+            $hasWeeksCol = ($cols['weeks'] !== null || $cols['week_1'] !== null || $cols['week_2'] !== null || $cols['week_3'] !== null || $cols['week_4'] !== null);
+
+            if ($hasStudentCol && ($hasWeeksCol || $cols['amount'] !== null) && $cols['type'] === null) {
+                return ['kind' => 'daftar_iuran', 'columns' => $cols, 'needs_ai' => false];
+            }
+            if ($cols['amount'] !== null && ($cols['description'] !== null || $cols['type'] !== null)) {
+                return ['kind' => 'daftar_transaksi', 'columns' => $cols, 'needs_ai' => false];
+            }
+            return ['kind' => 'unknown', 'columns' => $cols, 'needs_ai' => true];
+        }
+
+        if ($cols['name'] !== null && $cols['npm'] !== null) {
+            return ['kind' => 'daftar_mahasiswa', 'columns' => $cols, 'needs_ai' => false];
+        }
+
+        return ['kind' => 'unknown', 'columns' => $cols, 'needs_ai' => true];
+    }
+
+    private function mergeAiColumnMap(array $detMap, array $aiMap, string $userRole): array
+    {
+        $cols = $detMap['columns'];
+        if (!empty($aiMap['columns']) && is_array($aiMap['columns'])) {
+            foreach ($cols as $key => $existingIdx) {
+                if ($existingIdx === null && isset($aiMap['columns'][$key]) && is_numeric($aiMap['columns'][$key])) {
+                    $idx = (int) $aiMap['columns'][$key];
+                    if ($idx >= 0) {
+                        $cols[$key] = $idx;
+                    }
+                }
+            }
+        }
+
+        $aiKind = (string) ($aiMap['detected_kind'] ?? 'unknown');
+        $allowedKinds = $userRole === 'bendahara'
+            ? ['daftar_iuran', 'daftar_transaksi']
+            : ['daftar_mahasiswa'];
+
+        $kind = in_array($aiKind, $allowedKinds, true) ? $aiKind : $detMap['kind'];
+        if ($kind === 'unknown') {
+            if ($userRole !== 'bendahara' && $cols['name'] !== null && $cols['npm'] !== null) {
+                $kind = 'daftar_mahasiswa';
+            } elseif ($userRole === 'bendahara' && ($cols['name'] !== null || $cols['npm'] !== null)) {
+                $kind = 'daftar_iuran';
+            } elseif ($userRole === 'bendahara' && $cols['amount'] !== null) {
+                $kind = 'daftar_transaksi';
+            }
+        }
+
+        return ['kind' => $kind, 'columns' => $cols, 'needs_ai' => false];
+    }
+
+    private function mapSpreadsheetToDuesRows(array $rows, array $cols): array
+    {
+        $mapped = [];
+        foreach ($rows as $row) {
+            $weeks = [];
+            for ($w = 1; $w <= 4; $w++) {
+                $colIdx = $cols['week_' . $w] ?? null;
+                if ($colIdx !== null && isset($row[$colIdx])) {
+                    $cell = strtolower(trim((string) $row[$colIdx]));
+                    if (in_array($cell, ['1', 'ya', 'yes', 'v', 'x', 'lunas', 'paid', 'true', 'ok', 'sudah'], true) || (is_numeric($cell) && (float) $cell >= 500)) {
+                        $weeks[] = $w;
+                    }
+                }
+            }
+
+            if (empty($weeks) && $cols['weeks'] !== null && isset($row[$cols['weeks']])) {
+                $weeks = $this->normalizeWeeksInput($row[$cols['weeks']]);
+            }
+
+            $mapped[] = [
+                'name' => $cols['name'] !== null ? ($row[$cols['name']] ?? '') : '',
+                'npm' => $cols['npm'] !== null ? ($row[$cols['npm']] ?? '') : '',
+                'weeks' => $weeks,
+                'amount' => $cols['amount'] !== null ? ($row[$cols['amount']] ?? 0) : 0,
+                'month' => $cols['month'] !== null ? $this->parseMonthValue($row[$cols['month']] ?? null) : null,
+                'year' => $cols['year'] !== null ? (int) ($row[$cols['year']] ?? 0) : null,
+            ];
+        }
+
+        return $mapped;
+    }
+
+    private function mapSpreadsheetToTransactionRows(array $rows, array $cols): array
+    {
+        $mapped = [];
+        foreach ($rows as $row) {
+            $mapped[] = [
+                'type' => $cols['type'] !== null ? ($row[$cols['type']] ?? 'pengeluaran') : 'pengeluaran',
+                'amount' => $cols['amount'] !== null ? ($row[$cols['amount']] ?? 0) : 0,
+                'date' => $cols['date'] !== null ? ($row[$cols['date']] ?? '') : '',
+                'description' => $cols['description'] !== null ? ($row[$cols['description']] ?? '') : '',
+            ];
+        }
+
+        return $mapped;
+    }
+
+    private function mapSpreadsheetToUserRows(array $rows, array $cols, string $activeSemester): array
+    {
+        $mapped = [];
+        foreach ($rows as $row) {
+            $mapped[] = [
+                'name' => $cols['name'] !== null ? ($row[$cols['name']] ?? '') : '',
+                'npm' => $cols['npm'] !== null ? ($row[$cols['npm']] ?? '') : '',
+                'role' => $cols['role'] !== null ? ($row[$cols['role']] ?? 'mahasiswa') : 'mahasiswa',
+                'semester' => $cols['semester'] !== null ? ($row[$cols['semester']] ?? $activeSemester) : $activeSemester,
+                'password' => $cols['password'] !== null ? ($row[$cols['password']] ?? '') : '',
+            ];
+        }
+
+        return $mapped;
+    }
+
+    private function resolveSelectedRowIndices(array $rows, array $overrides): array
+    {
+        if (isset($overrides['selected_indices']) && is_array($overrides['selected_indices'])) {
+            $indices = [];
+            foreach ($overrides['selected_indices'] as $val) {
+                $i = (int) $val;
+                if (isset($rows[$i])) {
+                    $indices[] = $i;
+                }
+            }
+            return array_values(array_unique($indices));
+        }
+
+        return array_keys($rows);
+    }
+
+    private function formatClientDraft(array $draft): array
+    {
+        $clientRows = [];
+        foreach ($draft['rows'] as $row) {
+            // Never expose raw passwords back to client JSON.
+            $copy = $row;
+            if (isset($copy['password'])) {
+                $copy['has_custom_password'] = $copy['password'] !== '';
+                unset($copy['password']);
+            }
+            $clientRows[] = $copy;
+        }
+
+        return [
+            'draft_id' => $draft['draft_id'],
+            'kind' => $draft['kind'],
+            'title' => $draft['title'],
+            'document_type' => $draft['document_type'],
+            'confidence' => $draft['confidence'],
+            'summary' => $draft['summary'],
+            'source' => $draft['source'],
+            'ai_model' => $draft['ai_model'],
+            'original_name' => $draft['original_name'],
+            'is_image' => $draft['is_image'],
+            'preview_url' => $draft['is_image'] && !empty($draft['temp_path'])
+                ? route('chatbot.draft.preview', ['draftId' => $draft['draft_id']])
+                : null,
+            'duplicate_file' => $draft['duplicate_file'],
+            'warnings' => $draft['warnings'],
+            'lens_highlights' => $draft['lens_highlights'],
+            'semester' => $draft['semester'],
+            'dues_rate' => $draft['dues_rate'],
+            'current_balance' => $draft['current_balance'],
+            'data' => $draft['data'],
+            'rows' => $clientRows,
+            'stats' => $draft['stats'],
+            'students_options' => $draft['students_options'],
+            'expires_in_seconds' => max(0, (int) $draft['expires_at'] - time()),
+        ];
+    }
+
+    private function findPreviousFileHashMatch(?string $fileHash, ?string $normalizedHash): ?AuditLog
+    {
+        if (!$fileHash && !$normalizedHash) {
+            return null;
+        }
+
+        $recentLogs = AuditLog::whereIn('source', ['chatbot_file', 'chatbot_lens'])
+            ->latest('id')
+            ->limit(200)
+            ->get();
+
+        foreach ($recentLogs as $log) {
+            $details = is_array($log->details) ? $log->details : [];
+            $loggedHash = $details['file_hash'] ?? null;
+            $loggedNorm = $details['normalized_hash'] ?? null;
+
+            if (($fileHash && $loggedHash === $fileHash) || ($normalizedHash && $loggedNorm === $normalizedHash)) {
+                return $log;
+            }
+        }
+
+        return null;
+    }
+
+    private function findStudentByQuery(string $query): ?User
+    {
+        $clean = strtolower(trim($query));
+        if ($clean === '') {
+            return null;
+        }
+
+        $all = User::all();
+        foreach ($all as $u) {
+            if (strtolower($u->name) === $clean || strtolower((string) $u->npm) === $clean) {
+                return $u;
+            }
+        }
+
+        foreach ($all as $u) {
+            if (stripos($u->name, $clean) !== false || ($u->npm && stripos((string) $u->npm, $clean) !== false)) {
+                return $u;
+            }
+        }
+
+        $tokens = preg_split('/\s+/', $clean);
+        foreach ($all as $u) {
+            $uLower = strtolower($u->name);
+            foreach ($tokens as $tok) {
+                if (strlen($tok) >= 3 && preg_match('/\b' . preg_quote($tok, '/') . '\b/i', $uLower)) {
+                    return $u;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function getPaidWeeksForStudent(int $studentId, string $semester, int $month, int $year): array
+    {
+        return DuesPayment::where('user_id', $studentId)
+            ->where('semester', $semester)
+            ->where('month', $month)
+            ->where('year', $year)
+            ->where('status', 'lunas')
+            ->pluck('week_number')
+            ->map(function ($w) {
+                return (int) $w;
+            })
+            ->toArray();
+    }
+
+    private function getSemesterBalance(string $semester): float
+    {
+        $in = (float) KasTransaction::where('semester', $semester)->where('type', 'pemasukan')->sum('amount');
+        $out = (float) KasTransaction::where('semester', $semester)->where('type', 'pengeluaran')->sum('amount');
+        return $in - $out;
+    }
+
+    private function parseAmount($raw): float
+    {
+        if (is_int($raw) || is_float($raw)) {
+            return max(0.0, (float) $raw);
+        }
+
+        $str = strtolower(trim((string) $raw));
+        if ($str === '') {
+            return 0.0;
+        }
+
+        if (preg_match('/^([\d.,]+)\s*(?:rb|ribu|k)$/', $str, $m)) {
+            $num = (float) str_replace(',', '.', str_replace('.', '', $m[1]));
+            return $num * 1000;
+        }
+
+        $str = preg_replace('/[^0-9.,]/', '', $str);
+        if ($str === '') {
+            return 0.0;
+        }
+
+        // Indonesian format: 50.000 or 50.000,00.
+        if (preg_match('/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/', $str)) {
+            $str = str_replace('.', '', $str);
+            $str = str_replace(',', '.', $str);
+        } elseif (preg_match('/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/', $str)) {
+            $str = str_replace(',', '', $str);
+        } elseif (strpos($str, ',') !== false && strpos($str, '.') === false) {
+            $str = str_replace(',', '.', $str);
+        }
+
+        return max(0.0, (float) $str);
+    }
+
+    private function parseDateString(string $raw): ?string
+    {
+        $clean = trim($raw);
+        if ($clean === '') {
+            return null;
+        }
+
+        // Excel serial date (days since 1899-12-30).
+        if (is_numeric($clean) && (float) $clean >= 43000 && (float) $clean <= 55000) {
+            try {
+                return Carbon::create(1899, 12, 30)->addDays((int) floor((float) $clean))->format('Y-m-d');
+            } catch (\Throwable $e) {
+                return null;
+            }
+        }
+
+        if (preg_match('/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/', $clean, $m)) {
+            if (checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+                return sprintf('%04d-%02d-%02d', (int) $m[1], (int) $m[2], (int) $m[3]);
+            }
+        }
+
+        if (preg_match('/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/', $clean, $m)) {
+            if (checkdate((int) $m[2], (int) $m[1], (int) $m[3])) {
+                return sprintf('%04d-%02d-%02d', (int) $m[3], (int) $m[2], (int) $m[1]);
+            }
+        }
+
+        try {
+            return Carbon::parse($clean)->format('Y-m-d');
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    private function isDateWithinAllowedRange(string $date): bool
+    {
+        return $date >= '2024-01-01' && $date <= '2028-12-31';
+    }
+
+    private function parseMonthValue($raw): ?int
+    {
+        if ($raw === null || trim((string) $raw) === '') {
+            return null;
+        }
+        if (is_numeric($raw)) {
+            $m = (int) $raw;
+            return ($m >= 1 && $m <= 12) ? $m : null;
+        }
+        $map = [
+            'januari' => 1, 'jan' => 1, 'februari' => 2, 'feb' => 2,
+            'maret' => 3, 'mar' => 3, 'april' => 4, 'apr' => 4,
+            'mei' => 5, 'juni' => 6, 'jun' => 6, 'juli' => 7, 'jul' => 7,
+            'agustus' => 8, 'agu' => 8, 'agt' => 8, 'september' => 9, 'sep' => 9,
+            'oktober' => 10, 'okt' => 10, 'november' => 11, 'nov' => 11,
+            'desember' => 12, 'des' => 12,
+        ];
+        $lower = strtolower(trim((string) $raw));
+        return $map[$lower] ?? null;
+    }
+
+    private function normalizeWeeksInput($raw): array
+    {
+        $weeks = [];
+        if (is_array($raw)) {
+            foreach ($raw as $item) {
+                $w = (int) $item;
+                if ($w >= 1 && $w <= 4) {
+                    $weeks[] = $w;
+                }
+            }
+        } elseif (is_string($raw) || is_numeric($raw)) {
+            $str = strtolower(trim((string) $raw));
+            if (in_array($str, ['lunas', 'semua', 'full', '4 minggu', 'sebulan'], true)) {
+                return [1, 2, 3, 4];
+            }
+            if (preg_match('/^([1-4])\s*(?:-|s\/d|sampai)\s*([1-4])$/', $str, $m)) {
+                $weeks = range(min((int) $m[1], (int) $m[2]), max((int) $m[1], (int) $m[2]));
+            } elseif (preg_match_all('/[1-4]/', $str, $m)) {
+                foreach ($m[0] as $d) {
+                    $weeks[] = (int) $d;
+                }
+            }
+        }
+
+        $weeks = array_values(array_unique($weeks));
+        sort($weeks);
+        return $weeks;
+    }
+
+    private function normalizeSemester(string $raw): ?string
+    {
+        if (in_array($raw, AcademicService::SEMESTERS, true)) {
+            return $raw;
+        }
+        if (preg_match('/([1-8])/', $raw, $m)) {
+            $candidate = 'Semester ' . $m[1];
+            if (in_array($candidate, AcademicService::SEMESTERS, true)) {
+                return $candidate;
+            }
+        }
+        return null;
+    }
+
+    private function isRoleAllowed(string $role): bool
+    {
+        return in_array($role, ['admin', 'ketua', 'bendahara'], true);
+    }
+
+    private function isKindAllowedForRole(string $kind, string $role): bool
+    {
+        if ($role === 'bendahara') {
+            return in_array($kind, ['single_transaction', 'single_dues', 'batch_dues', 'batch_transactions'], true);
+        }
+        if (in_array($role, ['admin', 'ketua'], true)) {
+            return $kind === 'batch_users';
+        }
+        return false;
+    }
+
+    private function storeDraft(array $draft): void
+    {
+        Cache::put($this->draftCacheKey($draft['draft_id']), $draft, self::DRAFT_TTL_SECONDS);
+    }
+
+    private function forgetDraft(array $draft): void
+    {
+        Cache::forget($this->draftCacheKey($draft['draft_id']));
+        $this->fileParser->deleteQuarantineFile($draft['temp_path'] ?? null);
+    }
+
+    private function draftCacheKey(string $draftId): string
+    {
+        return 'chatbot_doc_draft_' . $draftId;
+    }
+
+    private function isValidUuid(string $value): bool
+    {
+        return (bool) preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $value);
+    }
+}

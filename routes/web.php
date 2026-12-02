@@ -3,6 +3,7 @@
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ArsipKasController;
 use App\Http\Controllers\ChatbotController;
+use App\Http\Controllers\ChatbotDocumentController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\KasController;
 use App\Http\Controllers\UserController;
@@ -34,6 +35,23 @@ Route::middleware('auth')->group(function () {
     // AI Chatbot Routes
     Route::post('/chatbot/chat', [ChatbotController::class, 'chat'])->name('chatbot.chat');
     Route::post('/chatbot/clear', [ChatbotController::class, 'clearHistory'])->name('chatbot.clear');
+
+    // Upload dokumen, pemindai kamera Lens, dan konfirmasi draft (hanya pengurus, mahasiswa tidak diizinkan)
+    Route::middleware('role:admin,ketua,bendahara')->prefix('chatbot')->name('chatbot.')->group(function () {
+        Route::post('/upload', [ChatbotDocumentController::class, 'upload'])
+            ->middleware('throttle:12,1')
+            ->name('upload');
+        Route::post('/lens-scan', [ChatbotDocumentController::class, 'lensScan'])
+            ->middleware('throttle:25,1')
+            ->name('lensScan');
+        Route::get('/draft/{draftId}/preview', [ChatbotDocumentController::class, 'previewFile'])
+            ->name('draft.preview');
+        Route::post('/draft/{draftId}/confirm', [ChatbotDocumentController::class, 'confirmDraft'])
+            ->middleware('throttle:20,1')
+            ->name('draft.confirm');
+        Route::post('/draft/{draftId}/cancel', [ChatbotDocumentController::class, 'cancelDraft'])
+            ->name('draft.cancel');
+    });
 
     // Redirect Direktori Mahasiswa ke Kelola Akun & Semester
     Route::get('/mahasiswa', function () {

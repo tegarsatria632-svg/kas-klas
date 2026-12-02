@@ -929,25 +929,825 @@
         height: 16px;
     }
 
+    @if(auth()->check() && in_array(auth()->user()->role ?? 'mahasiswa', ['admin', 'ketua', 'bendahara'], true))
     .chatbot-attach-btn {
-        width: 32px;
-        height: 32px;
+        width: 34px;
+        height: 34px;
         border-radius: 9px;
-        border: none;
+        border: 1px solid transparent;
         background: transparent;
-        color: #64748b;
+        color: #334155;
         cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+        flex-shrink: 0;
+        padding: 0;
+    }
+
+    .chatbot-attach-btn:hover:not(:disabled) {
+        background: #e2e8f0;
+        color: #0f172a;
+    }
+
+    .chatbot-attach-btn:active:not(:disabled) {
+        background: #cbd5e1;
+    }
+
+    .chatbot-attach-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+
+    .chatbot-attach-btn svg {
+        width: 17px;
+        height: 17px;
+    }
+
+    .chatbot-attach-btn.is-lens-btn {
+        color: #3143da;
+    }
+
+    .chatbot-attach-btn.is-lens-btn:hover:not(:disabled) {
+        background: #e0e7ff;
+        color: #1d4ed8;
+    }
+
+    .chatbot-file-staging {
+        display: none;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
+        padding: 7px 10px;
+        border-radius: 10px;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+    }
+
+    .chatbot-file-staging.is-visible {
+        display: flex;
+    }
+
+    .chatbot-file-staging-meta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+    }
+
+    .chatbot-file-staging-thumb {
+        width: 36px;
+        height: 36px;
+        border-radius: 7px;
+        object-fit: cover;
+        border: 1px solid #cbd5e1;
+        flex-shrink: 0;
+        background: #e2e8f0;
+    }
+
+    .chatbot-file-staging-icon {
+        width: 36px;
+        height: 36px;
+        border-radius: 7px;
+        background: #e0e7ff;
+        color: #3143da;
         display: flex;
         align-items: center;
         justify-content: center;
-        transition: all 0.2s ease;
         flex-shrink: 0;
     }
 
-    .chatbot-attach-btn:hover {
-        background: #e2e8f0;
-        color: #1e293b;
+    .chatbot-file-staging-name {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #0f172a;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
+
+    .chatbot-file-staging-sub {
+        font-size: 10.5px;
+        color: #475569;
+    }
+
+    .chatbot-file-remove-btn {
+        width: 30px;
+        height: 30px;
+        border-radius: 7px;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        color: #334155;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
+    .chatbot-file-remove-btn:hover {
+        background: #fef2f2;
+        border-color: #fca5a5;
+        color: #991b1b;
+    }
+
+    .chatbot-drop-overlay {
+        display: none;
+        position: absolute;
+        inset: 0;
+        z-index: 40;
+        background: rgba(15, 23, 42, 0.88);
+        color: #ffffff;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        text-align: center;
+    }
+
+    .chatbot-drop-overlay.is-active {
+        display: flex;
+    }
+
+    .chatbot-drop-box {
+        border: 2px dashed #93c5fd;
+        border-radius: 14px;
+        padding: 24px 18px;
+        max-width: 300px;
+        background: rgba(30, 41, 59, 0.92);
+    }
+
+    .chatbot-drop-box strong {
+        display: block;
+        font-size: 13.5px;
+        margin-bottom: 4px;
+        color: #ffffff;
+    }
+
+    .chatbot-drop-box span {
+        font-size: 11.5px;
+        color: #e2e8f0;
+    }
+
+    /* Interactive document draft card inside chat messages */
+    .chatbot-draft-card {
+        margin-top: 8px;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 12px;
+        padding: 12px;
+        color: #0f172a;
+    }
+
+    .chatbot-draft-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
+    }
+
+    .chatbot-draft-title {
+        font-size: 12.5px;
+        font-weight: 800;
+        color: #0f172a;
+        margin: 0;
+        line-height: 1.3;
+    }
+
+    .chatbot-draft-badge {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 2px 7px;
+        border-radius: 6px;
+        white-space: nowrap;
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        color: #334155;
+    }
+
+    .chatbot-draft-badge.is-high {
+        background: #f0fdf4;
+        border-color: #86efac;
+        color: #166534;
+    }
+
+    .chatbot-draft-badge.is-warn {
+        background: #fffbeb;
+        border-color: #fcd34d;
+        color: #92400e;
+    }
+
+    .chatbot-draft-alert {
+        margin: 8px 0;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: #fffbeb;
+        border: 1px solid #fcd34d;
+        color: #92400e;
+        font-size: 11px;
+        line-height: 1.45;
+    }
+
+    .chatbot-draft-preview-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 10px;
+    }
+
+    .chatbot-draft-thumb-btn {
+        padding: 0;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        overflow: hidden;
+        background: #f8fafc;
+        cursor: pointer;
+        flex-shrink: 0;
+        display: block;
+    }
+
+    .chatbot-draft-thumb-btn img {
+        display: block;
+        width: 72px;
+        height: 54px;
+        object-fit: cover;
+    }
+
+    .chatbot-draft-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-bottom: 10px;
+    }
+
+    .chatbot-draft-field {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+    }
+
+    .chatbot-draft-field.is-full {
+        grid-column: 1 / -1;
+    }
+
+    .chatbot-draft-field label {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #334155;
+    }
+
+    .chatbot-draft-field input,
+    .chatbot-draft-field select {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 8px;
+        border-radius: 8px;
+        border: 1px solid #94a3b8;
+        background: #ffffff;
+        color: #0f172a;
+        font-size: 12px;
+        font-family: 'Plus Jakarta Sans', sans-serif;
+    }
+
+    .chatbot-draft-weeks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    .chatbot-draft-week-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 8px;
+        border-radius: 7px;
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        color: #0f172a;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .chatbot-draft-week-chip.is-paid {
+        background: #f0fdf4;
+        border-color: #86efac;
+        color: #166534;
+        cursor: not-allowed;
+        opacity: 0.85;
+    }
+
+    .chatbot-draft-stats {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 8px;
+        font-size: 11px;
+        font-weight: 700;
+    }
+
+    .chatbot-stat-pill {
+        padding: 3px 8px;
+        border-radius: 6px;
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        color: #334155;
+    }
+
+    .chatbot-stat-pill.is-ready {
+        background: #f0fdf4;
+        border-color: #86efac;
+        color: #166534;
+    }
+
+    .chatbot-stat-pill.is-skip {
+        background: #fffbeb;
+        border-color: #fcd34d;
+        color: #92400e;
+    }
+
+    .chatbot-stat-pill.is-error {
+        background: #fef2f2;
+        border-color: #fca5a5;
+        color: #991b1b;
+    }
+
+    .chatbot-draft-table-wrap {
+        max-height: 210px;
+        overflow: auto;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        margin-bottom: 10px;
+        background: #ffffff;
+    }
+
+    .chatbot-draft-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11px;
+        text-align: left;
+    }
+
+    .chatbot-draft-table th {
+        position: sticky;
+        top: 0;
+        background: #f8fafc;
+        color: #334155;
+        font-weight: 700;
+        padding: 6px 7px;
+        border-bottom: 1px solid #cbd5e1;
+        white-space: nowrap;
+    }
+
+    .chatbot-draft-table td {
+        padding: 6px 7px;
+        border-bottom: 1px solid #e2e8f0;
+        color: #0f172a;
+        vertical-align: top;
+    }
+
+    .chatbot-row-status {
+        display: inline-block;
+        padding: 2px 6px;
+        border-radius: 5px;
+        font-size: 10px;
+        font-weight: 700;
+    }
+
+    .chatbot-row-status.is-ready { background: #f0fdf4; color: #166534; }
+    .chatbot-row-status.is-skip { background: #fffbeb; color: #92400e; }
+    .chatbot-row-status.is-error { background: #fef2f2; color: #991b1b; }
+
+    .chatbot-draft-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .chatbot-draft-confirm-btn {
+        flex: 1;
+        min-height: 38px;
+        padding: 8px 12px;
+        border-radius: 9px;
+        border: none;
+        background: #047857;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: background-color 0.18s ease;
+    }
+
+    .chatbot-draft-confirm-btn:hover:not(:disabled) {
+        background: #065f46;
+    }
+
+    .chatbot-draft-confirm-btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
+
+    .chatbot-draft-cancel-btn {
+        min-height: 38px;
+        padding: 8px 12px;
+        border-radius: 9px;
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        color: #334155;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: background-color 0.18s ease;
+    }
+
+    .chatbot-draft-cancel-btn:hover:not(:disabled) {
+        background: #e2e8f0;
+        color: #0f172a;
+    }
+
+    /* Live Lens camera scanner modal */
+    #chatbot-lens-modal {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 100020;
+        background: rgba(15, 23, 42, 0.92);
+        align-items: center;
+        justify-content: center;
+        padding: 12px;
+    }
+
+    #chatbot-lens-modal.is-open {
+        display: flex;
+    }
+
+    #chatbot-lens-modal :focus-visible {
+        outline: 2px solid #93c5fd !important;
+        outline-offset: 2px !important;
+    }
+
+    .chatbot-input-wrapper.has-doc-tools {
+        padding-left: 6px;
+        gap: 6px;
+    }
+
+    .lens-shell {
+        width: 100%;
+        max-width: 480px;
+        max-height: calc(100dvh - 24px);
+        background: #0f172a;
+        color: #ffffff;
+        border-radius: 16px;
+        border: 1px solid #334155;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        box-shadow: 0 24px 64px rgba(2, 6, 23, 0.6);
+    }
+
+    .lens-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 12px 14px;
+        background: #0f172a;
+        border-bottom: 1px solid #1e293b;
+        flex-shrink: 0;
+    }
+
+    .lens-topbar-title h4 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 800;
+        color: #ffffff;
+    }
+
+    .lens-topbar-title p {
+        margin: 2px 0 0;
+        font-size: 11.5px;
+        color: #e2e8f0;
+    }
+
+    .lens-topbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+    }
+
+    .lens-icon-btn {
+        min-width: 44px;
+        min-height: 44px;
+        border-radius: 10px;
+        border: 1px solid #334155;
+        background: #1e293b;
+        color: #ffffff;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        transition: background-color 0.18s ease, border-color 0.18s ease;
+    }
+
+    .lens-icon-btn:hover:not(:disabled) {
+        background: #334155;
+        border-color: #64748b;
+    }
+
+    .lens-icon-btn.is-active {
+        background: #3143da;
+        border-color: #60a5fa;
+    }
+
+    .lens-stage {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 4 / 3;
+        min-height: 240px;
+        max-height: 52dvh;
+        background: #020617;
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
+    .lens-stage video,
+    .lens-stage img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+    }
+
+    .lens-stage img {
+        display: none;
+        object-fit: contain;
+        background: #020617;
+    }
+
+    .lens-reticle {
+        position: absolute;
+        inset: 14% 10%;
+        pointer-events: none;
+    }
+
+    .lens-corner {
+        position: absolute;
+        width: 24px;
+        height: 24px;
+        border-color: #ffffff;
+        border-style: solid;
+    }
+
+    .lens-corner.tl { top: 0; left: 0; border-width: 3px 0 0 3px; border-top-left-radius: 6px; }
+    .lens-corner.tr { top: 0; right: 0; border-width: 3px 3px 0 0; border-top-right-radius: 6px; }
+    .lens-corner.bl { bottom: 0; left: 0; border-width: 0 0 3px 3px; border-bottom-left-radius: 6px; }
+    .lens-corner.br { bottom: 0; right: 0; border-width: 0 3px 3px 0; border-bottom-right-radius: 6px; }
+
+    .lens-scan-line {
+        display: none;
+        position: absolute;
+        left: 6%;
+        right: 6%;
+        height: 2px;
+        background: #60a5fa;
+        top: 12%;
+        animation: lens-sweep 2.2s ease-in-out infinite;
+    }
+
+    .lens-reticle.is-scanning .lens-scan-line {
+        display: block;
+    }
+
+    @keyframes lens-sweep {
+        0%, 100% { top: 10%; opacity: 0.9; }
+        50% { top: 88%; opacity: 1; }
+    }
+
+    .lens-status-bar {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        right: 10px;
+        padding: 6px 10px;
+        border-radius: 8px;
+        background: rgba(15, 23, 42, 0.92);
+        border: 1px solid #334155;
+        color: #ffffff;
+        font-size: 11.5px;
+        font-weight: 600;
+        text-align: center;
+    }
+
+    .lens-overlay-chips {
+        position: absolute;
+        bottom: 10px;
+        left: 10px;
+        right: 10px;
+        display: none;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: center;
+    }
+
+    .lens-overlay-chips.is-visible {
+        display: flex;
+    }
+
+    .lens-chip {
+        background: rgba(15, 23, 42, 0.94);
+        border: 1px solid #60a5fa;
+        color: #ffffff;
+        padding: 4px 9px;
+        border-radius: 8px;
+        font-size: 11px;
+        font-weight: 600;
+    }
+
+    .lens-chip strong {
+        color: #93c5fd;
+        margin-right: 4px;
+    }
+
+    .lens-fallback-box {
+        display: none;
+        position: absolute;
+        inset: 0;
+        background: #0f172a;
+        padding: 20px;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        gap: 10px;
+    }
+
+    .lens-fallback-box.is-visible {
+        display: flex;
+    }
+
+    .lens-fallback-box p {
+        margin: 0;
+        font-size: 12.5px;
+        color: #e2e8f0;
+        max-width: 320px;
+        line-height: 1.5;
+    }
+
+    .lens-footer {
+        padding: 12px 14px 14px;
+        background: #0f172a;
+        border-top: 1px solid #1e293b;
+        overflow-y: auto;
+        flex: 1;
+    }
+
+    .lens-note-group {
+        margin-bottom: 10px;
+    }
+
+    .lens-note-group label {
+        display: block;
+        font-size: 11px;
+        font-weight: 600;
+        color: #e2e8f0;
+        margin-bottom: 4px;
+    }
+
+    .lens-note-group input {
+        width: 100%;
+        box-sizing: border-box;
+        min-height: 40px;
+        padding: 8px 10px;
+        border-radius: 9px;
+        border: 1px solid #475569;
+        background: #1e293b;
+        color: #ffffff;
+        font-size: 12.5px;
+        font-family: 'Plus Jakarta Sans', sans-serif;
+    }
+
+    .lens-note-group input::placeholder {
+        color: #cbd5e1;
+    }
+
+    .lens-btn-row {
+        display: grid;
+        grid-template-columns: 1fr 1.25fr 0.9fr;
+        gap: 8px;
+    }
+
+    .lens-btn-secondary {
+        min-height: 44px;
+        padding: 8px 10px;
+        border-radius: 10px;
+        border: 1px solid #475569;
+        background: #1e293b;
+        color: #ffffff;
+        font-size: 11.5px;
+        font-weight: 700;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+    }
+
+    .lens-btn-secondary:hover:not(:disabled) {
+        background: #334155;
+    }
+
+    .lens-btn-secondary.is-auto-on {
+        background: #047857;
+        border-color: #34d399;
+    }
+
+    .lens-btn-primary {
+        min-height: 44px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        border: none;
+        background: #3143da;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+    }
+
+    .lens-btn-primary:hover:not(:disabled) {
+        background: #1d4ed8;
+    }
+
+    .lens-btn-primary:disabled,
+    .lens-btn-secondary:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
+
+    .lens-result-sheet {
+        display: none;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    .lens-result-sheet.is-visible {
+        display: flex;
+    }
+
+    .lens-result-summary {
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 10px;
+        padding: 10px;
+        font-size: 12px;
+        color: #ffffff;
+        line-height: 1.45;
+    }
+
+    .lens-result-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+    }
+
+    .lens-result-actions .is-span-2 {
+        grid-column: 1 / -1;
+    }
+
+    .lens-btn-confirm {
+        min-height: 44px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: none;
+        background: #047857;
+        color: #ffffff;
+        font-size: 12.5px;
+        font-weight: 800;
+        cursor: pointer;
+    }
+
+    .lens-btn-confirm:hover:not(:disabled) {
+        background: #065f46;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .lens-scan-line {
+            animation: none !important;
+        }
+    }
+    @endif
 
     /* ===== RESPONSIVE ===== */
     @media (max-width: 640px) {
@@ -1038,6 +1838,48 @@
         .chatbot-input-wrapper input {
             font-size: 12px;
         }
+
+        @if(auth()->check() && in_array(auth()->user()->role ?? 'mahasiswa', ['admin', 'ketua', 'bendahara'], true))
+        .chatbot-attach-btn {
+            width: 44px;
+            height: 44px;
+        }
+
+        .chatbot-send-btn {
+            width: 44px;
+            height: 44px;
+        }
+
+        .chatbot-draft-grid {
+            grid-template-columns: 1fr;
+        }
+
+        .chatbot-draft-confirm-btn,
+        .chatbot-draft-cancel-btn {
+            min-height: 44px;
+        }
+
+        #chatbot-lens-modal {
+            padding: 0;
+        }
+
+        .lens-shell {
+            max-width: 100%;
+            height: 100dvh;
+            max-height: 100dvh;
+            border-radius: 0;
+            border: none;
+        }
+
+        .lens-btn-row {
+            grid-template-columns: 1fr 1fr;
+        }
+
+        #lens-capture-btn {
+            grid-column: 1 / -1;
+            order: -1;
+        }
+        @endif
     }
 
     /* Tablet / Desktop-mode di HP */
@@ -1170,6 +2012,7 @@
                 $initials = strtoupper(mb_substr($userName, 0, 2));
             }
             $userRole = auth()->user()->role ?? 'mahasiswa';
+            $canUseDocTools = in_array($userRole, ['admin', 'ketua', 'bendahara'], true);
             $roleMap = [
                 'admin' => 'Super Admin',
                 'bendahara' => 'Bendahara',
@@ -1265,6 +2108,8 @@
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Tampilkan daftar transaksi kas yang sudah dihapus')">♻️ Backup Terhapus</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Simulasi anggaran kas kelas')">💡 Simulasi Anggaran</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Bagaimana format perintah chat untuk mencatat pemasukan dan pengeluaran kas?')">➕ Format Catat Kas</button>
+                        <button type="button" class="chatbot-quick-btn" onclick="openChatbotLensModal()">Pindai Nota Kamera</button>
+                        <button type="button" class="chatbot-quick-btn" onclick="triggerChatbotFilePicker()">Unggah Nota / Excel</button>
                     @else
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Apakah saya punya tunggakan iuran kas?')">🔍 Cek Kas Saya</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Buatkan rekap kas dalam excel')">📥 Rekap Excel</button>
@@ -1303,6 +2148,8 @@
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Semester berapa yang sedang aktif saat ini dan bagaimana cara mengubahnya?')">🎓 Semester Aktif</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Bagaimana format perintah chat untuk menambahkan akun baru?')">➕ Tambah Akun</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Bagaimana format perintah chat untuk mengubah role akun mahasiswa?')">🔄 Ubah Role</button>
+                        <button type="button" class="chatbot-quick-btn" onclick="openChatbotLensModal()">Pindai Daftar Mahasiswa</button>
+                        <button type="button" class="chatbot-quick-btn" onclick="triggerChatbotFilePicker()">Impor Akun CSV / Excel</button>
                     @else
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Siapa saja mahasiswa dan pengurus di kelas ini?')">👥 Anggota Kelas</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Apakah saya punya tunggakan iuran kas?')">🔍 Cek Kas Saya</button>
@@ -1317,6 +2164,8 @@
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Tampilkan jejak audit aktivitas kas')">🔍 Jejak Audit</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Simulasi anggaran kas kelas')">💡 Simulasi Anggaran</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Berikan ringkasan lengkap kondisi kas, semester aktif, dan statistik kelas saat ini')">📊 Ringkasan Kelas</button>
+                        <button type="button" class="chatbot-quick-btn" onclick="openChatbotLensModal()">Pindai Daftar Mahasiswa</button>
+                        <button type="button" class="chatbot-quick-btn" onclick="triggerChatbotFilePicker()">Impor Akun CSV / Excel</button>
                     @elseif($userRole === 'bendahara')
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Buatkan pesan pengingat tagihan kas untuk grup WA')">📢 Broadcast WA</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Berapa saldo kas kelas saat ini?')">💰 Saldo Kas</button>
@@ -1325,6 +2174,8 @@
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Tampilkan daftar transaksi kas yang sudah dihapus')">♻️ Backup Terhapus</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Simulasi anggaran kas kelas')">💡 Simulasi Anggaran</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Lihat riwayat transaksi kas terakhir')">📋 Riwayat Kas</button>
+                        <button type="button" class="chatbot-quick-btn" onclick="openChatbotLensModal()">Pindai Nota Kamera</button>
+                        <button type="button" class="chatbot-quick-btn" onclick="triggerChatbotFilePicker()">Unggah Nota / Excel</button>
                     @else
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Berapa saldo kas kelas saat ini?')">💰 Saldo Kas</button>
                         <button class="chatbot-quick-btn" onclick="sendQuickMessage('Buatkan rekap kas dalam excel')">📥 Rekap Excel</button>
@@ -1338,19 +2189,174 @@
         </div>
     </div>
 
+    @if($canUseDocTools)
+    <div id="chatbot-drop-overlay" class="chatbot-drop-overlay" aria-hidden="true">
+        <div class="chatbot-drop-box">
+            <strong>Lepas berkas di sini</strong>
+            <span>Foto nota (JPG/PNG/WEBP), PDF, CSV, atau XLSX (maks 4 MB)</span>
+        </div>
+    </div>
+    @endif
+
     {{-- Input Area --}}
     <div class="chatbot-input-area">
-        <div class="chatbot-input-wrapper">
-            <input type="text" id="chatbot-input" placeholder="Ketik pertanyaan seputar kas atau kelas..." autocomplete="off"
+        @if($canUseDocTools)
+        <div id="chatbot-file-staging" class="chatbot-file-staging" role="status" aria-live="polite">
+            <div class="chatbot-file-staging-meta">
+                <img id="chatbot-staging-thumb" class="chatbot-file-staging-thumb" src="" alt="Pratinjau berkas terpilih" width="36" height="36" style="display:none;">
+                <div id="chatbot-staging-icon" class="chatbot-file-staging-icon" aria-hidden="true">
+                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/>
+                    </svg>
+                </div>
+                <div style="min-width:0; flex:1;">
+                    <div id="chatbot-staging-name" class="chatbot-file-staging-name"></div>
+                    <div id="chatbot-staging-sub" class="chatbot-file-staging-sub"></div>
+                </div>
+            </div>
+            <button type="button" class="chatbot-file-remove-btn" onclick="clearStagedChatbotFile()" aria-label="Hapus berkas terlampir" title="Hapus berkas terlampir">
+                <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                </svg>
+            </button>
+        </div>
+        <input type="file"
+               id="chatbot-file-input"
+               class="sr-only"
+               style="position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0);"
+               accept=".jpg,.jpeg,.png,.webp,.pdf,.csv,.xlsx,image/jpeg,image/png,image/webp,application/pdf,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+               onchange="handleChatbotFileSelected(this)">
+        @endif
+        <div class="chatbot-input-wrapper {{ $canUseDocTools ? 'has-doc-tools' : '' }}">
+            @if($canUseDocTools)
+            <button type="button"
+                    id="chatbot-upload-btn"
+                    class="chatbot-attach-btn"
+                    onclick="triggerChatbotFilePicker()"
+                    aria-label="Unggah berkas (Foto, PDF, CSV, XLSX)"
+                    title="Unggah berkas (Foto, PDF, CSV, XLSX)">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"/>
+                </svg>
+            </button>
+            <button type="button"
+                    id="chatbot-lens-btn"
+                    class="chatbot-attach-btn is-lens-btn"
+                    onclick="openChatbotLensModal()"
+                    aria-label="Pindai dokumen dengan kamera langsung"
+                    title="Pindai dokumen langsung dengan kamera">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V6a2 2 0 012-2h2M4 16v2a2 2 0 002 2h2m8-16h2a2 2 0 012 2v2m-4 12h2a2 2 0 002-2v-2M9 12a3 3 0 106 0 3 3 0 00-6 0z"/>
+                </svg>
+            </button>
+            @endif
+            <input type="text" id="chatbot-input" placeholder="{{ $canUseDocTools ? 'Ketik pesan atau catatan berkas...' : 'Ketik pertanyaan seputar kas atau kelas...' }}" autocomplete="off"
                    onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault();sendChatMessage();}">
-            <button class="chatbot-send-btn" id="chatbot-send-btn" onclick="sendChatMessage()" title="Kirim">
-                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <button type="button" class="chatbot-send-btn" id="chatbot-send-btn" onclick="sendChatMessage()" aria-label="Kirim pesan" title="Kirim">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/>
                 </svg>
             </button>
         </div>
     </div>
 </div>
+
+@if($canUseDocTools)
+{{-- Live Camera Scanner Modal (Google Lens style with Gemini Vision) --}}
+<div id="chatbot-lens-modal"
+     role="dialog"
+     aria-modal="true"
+     aria-labelledby="chatbot-lens-title"
+     onclick="if(event.target===this){closeChatbotLensModal();}">
+    <div class="lens-shell" onclick="event.stopPropagation()">
+        <div class="lens-topbar">
+            <div class="lens-topbar-title">
+                <h4 id="chatbot-lens-title">Pemindai Kamera Langsung</h4>
+                <p>{{ $userRole === 'bendahara' ? 'Arahkan ke nota belanja, bukti transfer, atau daftar iuran' : 'Arahkan ke daftar nama dan NPM mahasiswa' }}</p>
+            </div>
+            <div class="lens-topbar-actions">
+                <button type="button" id="lens-flip-btn" class="lens-icon-btn" onclick="switchLensCamera()" aria-label="Ganti kamera depan atau belakang" title="Ganti Kamera">
+                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                    </svg>
+                </button>
+                <button type="button" id="lens-torch-btn" class="lens-icon-btn" onclick="toggleLensTorch()" aria-label="Nyalakan atau matikan lampu flash" title="Lampu Flash" style="display:none;">
+                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                    </svg>
+                </button>
+                <button type="button" id="lens-close-btn" class="lens-icon-btn" onclick="closeChatbotLensModal()" aria-label="Tutup pemindai kamera" title="Tutup (Esc)">
+                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+
+        <div class="lens-stage">
+            <video id="lens-video" autoplay playsinline muted width="640" height="480"></video>
+            <img id="lens-frozen-img" src="" alt="Hasil tangkapan dokumen kamera" width="640" height="480">
+            <canvas id="lens-capture-canvas" width="1280" height="960" style="display:none;"></canvas>
+            <canvas id="lens-motion-canvas" width="64" height="48" style="display:none;"></canvas>
+
+            <div id="lens-reticle" class="lens-reticle" aria-hidden="true">
+                <span class="lens-corner tl"></span>
+                <span class="lens-corner tr"></span>
+                <span class="lens-corner bl"></span>
+                <span class="lens-corner br"></span>
+                <span class="lens-scan-line"></span>
+            </div>
+
+            <div id="lens-status-bar" class="lens-status-bar" role="status" aria-live="polite">
+                Menyiapkan kamera...
+            </div>
+
+            <div id="lens-overlay-chips" class="lens-overlay-chips"></div>
+
+            <div id="lens-fallback-box" class="lens-fallback-box">
+                <p id="lens-fallback-text">Kamera belum tersedia pada perangkat atau izin kamera ditolak. Anda tetap dapat memilih foto nota atau berkas langsung dari penyimpanan.</p>
+                <button type="button" class="lens-btn-primary" onclick="pickFileFromLensFallback()">Pilih Foto atau Berkas</button>
+            </div>
+        </div>
+
+        <div class="lens-footer">
+            <div id="lens-live-controls">
+                <div class="lens-note-group">
+                    <label for="lens-note-input">Catatan tambahan (opsional)</label>
+                    <input type="text" id="lens-note-input" maxlength="300" placeholder="{{ $userRole === 'bendahara' ? 'Contoh: iuran minggu 1 dan 2, atau belanja ATK' : 'Contoh: daftar mahasiswa semester 3' }}">
+                </div>
+                <div class="lens-btn-row">
+                    <button type="button" id="lens-auto-btn" class="lens-btn-secondary" aria-pressed="false" onclick="toggleLensAutoScan()">
+                        Pindai Otomatis
+                    </button>
+                    <button type="button" id="lens-capture-btn" class="lens-btn-primary" onclick="captureLensManual()">
+                        Jepret & Baca
+                    </button>
+                    <button type="button" id="lens-gallery-btn" class="lens-btn-secondary" onclick="pickFileFromLensFallback()">
+                        Galeri
+                    </button>
+                </div>
+            </div>
+
+            <div id="lens-result-sheet" class="lens-result-sheet">
+                <div id="lens-result-summary" class="lens-result-summary"></div>
+                <div id="lens-result-warnings" class="chatbot-draft-alert" style="display:none; margin:0;"></div>
+                <div class="lens-result-actions">
+                    <button type="button" id="lens-quick-confirm-btn" class="lens-btn-confirm is-span-2" onclick="confirmLensDraftDirectly()">
+                        Konfirmasi & Simpan ke Database
+                    </button>
+                    <button type="button" id="lens-send-chat-btn" class="lens-btn-secondary" onclick="moveLensDraftToChat()">
+                        Edit Rincian di Chat
+                    </button>
+                    <button type="button" id="lens-rescan-btn" class="lens-btn-secondary" onclick="resumeLensScanning(true)">
+                        Pindai Ulang
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+@endif
 
 {{-- Modal Lightbox In-App Pratinjau Gambar / Foto Tanpa Membuka Tab Baru --}}
 <div id="chatbot-image-modal" style="display:none; position:fixed; inset:0; z-index:999999; background:rgba(15, 23, 42, 0.85); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); align-items:center; justify-content:center; padding:16px;" onclick="closeChatbotImageModal(event)">
@@ -1373,6 +2379,12 @@
 <script>
     const CHATBOT_CHAT_URL = "{{ route('chatbot.chat') }}";
     const CHATBOT_CLEAR_URL = "{{ route('chatbot.clear') }}";
+    const CHATBOT_CAN_USE_DOCS = {{ $canUseDocTools ? 'true' : 'false' }};
+    @if($canUseDocTools)
+    const CHATBOT_UPLOAD_URL = "{{ route('chatbot.upload') }}";
+    const CHATBOT_LENS_URL = "{{ route('chatbot.lensScan') }}";
+    const CHATBOT_DRAFT_CONFIRM_BASE = "{{ url('/chatbot/draft') }}";
+    @endif
     const CHATBOT_AVATAR_URL = "{{ asset('images/chatbot-icon.webp') }}";
     const CHATBOT_AVATAR_FALLBACK = "{{ asset('images/chatbot-icon.png') }}";
     const CHATBOT_AVATAR_BASE_URL = "{{ asset('images/chatbot-icon-base.webp') }}";
@@ -1877,6 +2889,11 @@
     async function sendChatMessage() {
         if (chatbotIsSending) return;
 
+        if (CHATBOT_CAN_USE_DOCS && stagedChatbotFile) {
+            await uploadStagedChatbotFile();
+            return;
+        }
+
         const input = document.getElementById('chatbot-input');
         const message = input.value.trim();
 
@@ -2100,10 +3117,25 @@
         });
     }
 
-    // Close chatbot with Escape key
+    // Close modals and chatbot with Escape key in priority order
     document.addEventListener('keydown', function(e) {
-        if (e.key === 'Escape' && chatbotIsOpen) {
-            toggleChatbot();
+        if (e.key === 'Escape') {
+            const imgModal = document.getElementById('chatbot-image-modal');
+            if (imgModal && imgModal.style.display === 'flex') {
+                return;
+            }
+            @if($canUseDocTools)
+            const lensModal = document.getElementById('chatbot-lens-modal');
+            if (lensModal && lensModal.classList.contains('is-open')) {
+                if (typeof closeChatbotLensModal === 'function') {
+                    closeChatbotLensModal();
+                }
+                return;
+            }
+            @endif
+            if (chatbotIsOpen) {
+                toggleChatbot();
+            }
         }
     });
 
@@ -2418,6 +3450,1034 @@
 
         restorePanelPosition();
     })();
+
+    let stagedChatbotFile = null;
+    let stagedChatbotThumbUrl = null;
+
+    @if($canUseDocTools)
+    // Document upload, editable draft confirmation, and live Lens scanner (officer roles only)
+    window._chatbotDraftStore = window._chatbotDraftStore || {};
+    let lensStream = null;
+    let lensFacingMode = 'environment';
+    let lensTorchEnabled = false;
+    let lensAutoActive = false;
+    let lensAutoTimer = null;
+    let lensRequestBusy = false;
+    let lensLastMotionFrame = null;
+    let lensActiveDraft = null;
+
+    function formatFileSize(bytes) {
+        if (bytes < 1024) return bytes + ' B';
+        if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+        return (bytes / 1048576).toFixed(2) + ' MB';
+    }
+
+    function formatRupiahUi(num) {
+        const val = Math.round(Number(num) || 0);
+        return 'Rp ' + val.toLocaleString('id-ID');
+    }
+
+    async function fetchWithCsrfRetry(url, options) {
+        let res = await fetch(url, options);
+        if (res.status === 419) {
+            try {
+                const tokenRes = await fetch('{{ route("csrf.token") }}', {
+                    credentials: 'same-origin',
+                    headers: { 'Accept': 'application/json' },
+                });
+                const tokenData = await tokenRes.json();
+                if (tokenData && tokenData.token) {
+                    const fresh = tokenData.token;
+                    document.querySelector('meta[name="csrf-token"]')?.setAttribute('content', fresh);
+                    document.querySelectorAll('input[name="_token"]').forEach(el => { el.value = fresh; });
+                    const retryHeaders = Object.assign({}, options.headers || {}, { 'X-CSRF-TOKEN': fresh });
+                    res = await fetch(url, Object.assign({}, options, { headers: retryHeaders }));
+                }
+            } catch (err) {}
+        }
+        return res;
+    }
+
+    window.triggerChatbotFilePicker = function() {
+        const picker = document.getElementById('chatbot-file-input');
+        if (picker) {
+            picker.value = '';
+            picker.click();
+        }
+    };
+
+    window.handleChatbotFileSelected = function(inputEl) {
+        const file = inputEl && inputEl.files && inputEl.files[0] ? inputEl.files[0] : null;
+        if (!file) return;
+        stageChatbotFile(file);
+    };
+
+    function stageChatbotFile(file) {
+        const maxBytes = 4 * 1024 * 1024;
+        const allowedExt = ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'csv', 'xlsx'];
+        const ext = (file.name.split('.').pop() || '').toLowerCase();
+
+        if (!allowedExt.includes(ext)) {
+            addAiMessage('Format berkas tidak didukung. Gunakan JPG, PNG, WEBP, PDF, CSV, atau XLSX.');
+            return;
+        }
+        if (file.size <= 0 || file.size > maxBytes) {
+            addAiMessage('Ukuran berkas melebihi batas maksimal 4 MB.');
+            return;
+        }
+
+        clearStagedChatbotFile();
+        stagedChatbotFile = file;
+
+        const bar = document.getElementById('chatbot-file-staging');
+        const thumb = document.getElementById('chatbot-staging-thumb');
+        const icon = document.getElementById('chatbot-staging-icon');
+        const nameEl = document.getElementById('chatbot-staging-name');
+        const subEl = document.getElementById('chatbot-staging-sub');
+
+        if (nameEl) nameEl.textContent = file.name;
+        if (subEl) subEl.textContent = formatFileSize(file.size) + ' · Siap dipindai, klik Kirim';
+
+        if (['jpg', 'jpeg', 'png', 'webp'].includes(ext) && thumb && icon) {
+            stagedChatbotThumbUrl = URL.createObjectURL(file);
+            thumb.src = stagedChatbotThumbUrl;
+            thumb.style.display = 'block';
+            icon.style.display = 'none';
+        } else if (thumb && icon) {
+            thumb.style.display = 'none';
+            icon.style.display = 'flex';
+        }
+
+        if (bar) bar.classList.add('is-visible');
+        const chatInput = document.getElementById('chatbot-input');
+        if (chatInput) chatInput.focus();
+    }
+
+    window.clearStagedChatbotFile = function() {
+        stagedChatbotFile = null;
+        if (stagedChatbotThumbUrl) {
+            URL.revokeObjectURL(stagedChatbotThumbUrl);
+            stagedChatbotThumbUrl = null;
+        }
+        const bar = document.getElementById('chatbot-file-staging');
+        const thumb = document.getElementById('chatbot-staging-thumb');
+        const picker = document.getElementById('chatbot-file-input');
+        if (bar) bar.classList.remove('is-visible');
+        if (thumb) {
+            thumb.src = '';
+            thumb.style.display = 'none';
+        }
+        if (picker) picker.value = '';
+    };
+
+    async function uploadStagedChatbotFile() {
+        if (!stagedChatbotFile || chatbotIsSending) return;
+
+        const fileToSend = stagedChatbotFile;
+        const input = document.getElementById('chatbot-input');
+        const note = input ? input.value.trim() : '';
+
+        disableActiveConfirmButtons();
+        if (input) input.value = '';
+        clearStagedChatbotFile();
+
+        chatbotIsSending = true;
+        const sendBtn = document.getElementById('chatbot-send-btn');
+        if (sendBtn) sendBtn.disabled = true;
+
+        const userLabel = 'Mengunggah berkas: ' + fileToSend.name + (note ? '\nCatatan: ' + note : '');
+        addUserMessage(userLabel);
+        showTypingIndicator();
+
+        try {
+            const formData = new FormData();
+            formData.append('file', fileToSend);
+            if (note) formData.append('note', note);
+
+            const res = await fetchWithCsrfRetry(CHATBOT_UPLOAD_URL, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'X-CSRF-TOKEN': getCsrfToken(),
+                    'Accept': 'application/json',
+                },
+                body: formData,
+            });
+
+            let data = null;
+            try {
+                data = await res.json();
+            } catch (e) {
+                data = { success: false, reply: 'Server mengembalikan respons tidak valid saat memproses berkas.' };
+            }
+            removeTypingIndicator();
+
+            if (res.ok && data && data.success && data.draft) {
+                renderDocumentDraftMessage(data.draft);
+            } else {
+                const errMsg = (data && data.reply)
+                    || (data && data.errors && data.errors.file && data.errors.file[0])
+                    || (data && data.message)
+                    || 'Berkas gagal divalidasi oleh sistem.';
+                addAiMessage(errMsg);
+            }
+        } catch (err) {
+            removeTypingIndicator();
+            addAiMessage('Gagal mengunggah berkas ke server. Periksa koneksi jaringan lalu coba lagi.');
+        } finally {
+            chatbotIsSending = false;
+            if (sendBtn) sendBtn.disabled = false;
+            if (input && !input.disabled) input.focus();
+        }
+    }
+
+    function renderDocumentDraftMessage(draft) {
+        if (!draft || !draft.draft_id) return;
+        window._chatbotDraftStore[draft.draft_id] = draft;
+
+        const container = document.getElementById('chatbot-messages');
+        if (!container) return;
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'chatbot-msg chatbot-msg-ai';
+        wrapper.setAttribute('data-draft-wrapper', draft.draft_id);
+
+        const confClass = draft.confidence === 'high' ? 'is-high' : 'is-warn';
+        const confLabel = draft.confidence === 'high' ? 'Akurasi Tinggi' : (draft.confidence === 'medium' ? 'Periksa Angka' : 'Verifikasi Ketat');
+        const sourceLabel = draft.source === 'chatbot_lens' ? 'Gemini Vision Lens' : (draft.ai_model && draft.ai_model.indexOf('gemini') !== -1 ? 'Gemini Vision' : 'Parser Berkas');
+
+        let warningsHtml = '';
+        if (Array.isArray(draft.warnings) && draft.warnings.length > 0) {
+            warningsHtml = '<div class="chatbot-draft-alert">'
+                + draft.warnings.map(w => '<div>• ' + escapeHtml(w) + '</div>').join('')
+                + '</div>';
+        }
+
+        let previewRowHtml = '';
+        if (draft.preview_url) {
+            previewRowHtml = `
+                <div class="chatbot-draft-preview-row">
+                    <button type="button" class="chatbot-draft-thumb-btn" onclick="openChatbotImageModal('${escapeHtml(draft.preview_url)}', '${escapeHtml(draft.original_name || 'Pratinjau Dokumen')}')" aria-label="Perbesar pratinjau dokumen">
+                        <img src="${escapeHtml(draft.preview_url)}" alt="Pratinjau dokumen terunggah" width="72" height="54">
+                    </button>
+                    <div style="min-width:0; flex:1; font-size:11px; color:#334155;">
+                        <div style="font-weight:700; color:#0f172a; word-break:break-word;">${escapeHtml(draft.summary || draft.title)}</div>
+                        <div style="margin-top:2px; color:#475569;">Klik gambar untuk perbesar · Sumber: ${escapeHtml(sourceLabel)}</div>
+                    </div>
+                </div>
+            `;
+        } else {
+            previewRowHtml = `<div style="font-size:11.5px; color:#334155; margin-bottom:8px;">${escapeHtml(draft.summary || draft.title)} · Sumber: ${escapeHtml(sourceLabel)}</div>`;
+        }
+
+        const bodyHtml = buildDraftBodyHtml(draft);
+        const readyRowsCount = draft.stats ? Number(draft.stats.ready || 0) : 1;
+        const confirmDisabled = (draft.stats && readyRowsCount <= 0) ? 'disabled' : '';
+        const confirmText = draft.stats
+            ? ('Simpan ' + readyRowsCount + ' Baris Valid')
+            : 'Konfirmasi & Simpan';
+
+        wrapper.innerHTML = `
+            <div class="chatbot-msg-avatar" title="Asisten AI Kelas Informatika">${CHATBOT_AVATAR_IMG_SM}</div>
+            <div style="max-width: 90%; min-width: 0; display: flex; flex-direction: column; align-items: flex-start;">
+                <div class="chatbot-msg-meta">
+                    <span class="chatbot-msg-name">Asisten AI Kelas</span>
+                    <span class="chatbot-msg-tag chatbot-tag-ai">Validasi Draft</span>
+                </div>
+                <div class="chatbot-msg-bubble" style="width:100%;">
+                    <div class="chatbot-draft-card" id="draft-card-${escapeHtml(draft.draft_id)}">
+                        <div class="chatbot-draft-header">
+                            <h5 class="chatbot-draft-title">${escapeHtml(draft.title)}</h5>
+                            <span class="chatbot-draft-badge ${confClass}">${escapeHtml(confLabel)}</span>
+                        </div>
+                        ${previewRowHtml}
+                        ${warningsHtml}
+                        ${bodyHtml}
+                        <div class="chatbot-draft-actions">
+                            <button type="button" class="chatbot-draft-confirm-btn" id="draft-confirm-btn-${escapeHtml(draft.draft_id)}" ${confirmDisabled} onclick="confirmChatbotDocumentDraft('${escapeHtml(draft.draft_id)}', this)">
+                                ${escapeHtml(confirmText)}
+                            </button>
+                            <button type="button" class="chatbot-draft-cancel-btn" onclick="cancelChatbotDocumentDraft('${escapeHtml(draft.draft_id)}', this)">
+                                Batalkan
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                <span class="chatbot-msg-time">${getTimeString()}</span>
+            </div>
+        `;
+
+        container.appendChild(wrapper);
+        scrollToBottom();
+    }
+
+    function buildDraftBodyHtml(draft) {
+        const id = escapeHtml(draft.draft_id);
+
+        if (draft.kind === 'single_transaction') {
+            const d = draft.data || {};
+            return `
+                <div class="chatbot-draft-grid">
+                    <div class="chatbot-draft-field">
+                        <label for="df-type-${id}">Jenis Transaksi</label>
+                        <select id="df-type-${id}">
+                            <option value="pengeluaran" ${d.type === 'pengeluaran' ? 'selected' : ''}>Pengeluaran</option>
+                            <option value="pemasukan" ${d.type === 'pemasukan' ? 'selected' : ''}>Pemasukan</option>
+                        </select>
+                    </div>
+                    <div class="chatbot-draft-field">
+                        <label for="df-amount-${id}">Nominal (Rp)</label>
+                        <input type="number" id="df-amount-${id}" min="500" step="100" value="${Number(d.amount || 0)}">
+                    </div>
+                    <div class="chatbot-draft-field is-full">
+                        <label for="df-date-${id}">Tanggal Transaksi</label>
+                        <input type="date" id="df-date-${id}" min="2024-01-01" max="2028-12-31" value="${escapeHtml(d.date || '')}">
+                    </div>
+                    <div class="chatbot-draft-field is-full">
+                        <label for="df-desc-${id}">Keterangan</label>
+                        <input type="text" id="df-desc-${id}" maxlength="220" value="${escapeHtml(d.description || '')}">
+                    </div>
+                </div>
+            `;
+        }
+
+        if (draft.kind === 'single_dues') {
+            const d = draft.data || {};
+            const paid = Array.isArray(d.already_paid_weeks) ? d.already_paid_weeks : [];
+            const selected = Array.isArray(d.weeks) ? d.weeks : [];
+            const options = Array.isArray(draft.students_options) ? draft.students_options : [];
+
+            let optsHtml = '<option value="">-- Pilih Mahasiswa --</option>';
+            options.forEach(st => {
+                const isSel = Number(st.id) === Number(d.student_id) ? 'selected' : '';
+                optsHtml += `<option value="${Number(st.id)}" ${isSel}>${escapeHtml(st.name)} (${escapeHtml(st.npm)})</option>`;
+            });
+
+            let weeksHtml = '';
+            for (let w = 1; w <= 4; w++) {
+                const isPaid = paid.includes(w);
+                const isChecked = !isPaid && selected.includes(w);
+                weeksHtml += `
+                    <label class="chatbot-draft-week-chip ${isPaid ? 'is-paid' : ''}">
+                        <input type="checkbox" name="df-weeks-${id}" value="${w}" ${isChecked ? 'checked' : ''} ${isPaid ? 'disabled' : ''} onchange="recalcSingleDuesTotal('${id}')">
+                        <span>Mg ${w}${isPaid ? ' (Lunas)' : ''}</span>
+                    </label>
+                `;
+            }
+
+            return `
+                <div class="chatbot-draft-grid">
+                    <div class="chatbot-draft-field is-full">
+                        <label for="df-student-${id}">Mahasiswa</label>
+                        <select id="df-student-${id}">${optsHtml}</select>
+                    </div>
+                    <div class="chatbot-draft-field">
+                        <label for="df-month-${id}">Bulan (1-12)</label>
+                        <input type="number" id="df-month-${id}" min="1" max="12" value="${Number(d.month || 1)}">
+                    </div>
+                    <div class="chatbot-draft-field">
+                        <label for="df-year-${id}">Tahun</label>
+                        <input type="number" id="df-year-${id}" min="2024" max="2028" value="${Number(d.year || 2026)}">
+                    </div>
+                    <div class="chatbot-draft-field is-full">
+                        <label>Pilih Minggu Iuran</label>
+                        <div class="chatbot-draft-weeks">${weeksHtml}</div>
+                    </div>
+                    <div class="chatbot-draft-field is-full">
+                        <div id="df-dues-total-${id}" style="font-size:11.5px; font-weight:700; color:#0f172a;">
+                            Estimasi Total: ${formatRupiahUi(d.calculated_amount || 0)}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Batch tables (dues, transactions, or users)
+        const stats = draft.stats || { total: 0, ready: 0, skip: 0, error: 0 };
+        const rows = Array.isArray(draft.rows) ? draft.rows : [];
+
+        let tableHeaders = '';
+        let tableRows = '';
+
+        if (draft.kind === 'batch_dues') {
+            tableHeaders = '<th>Pilih</th><th>Mahasiswa</th><th>Minggu</th><th>Status</th>';
+            rows.forEach(r => {
+                const isReady = r.status === 'ready';
+                const statusClass = 'is-' + r.status;
+                const statusText = isReady ? 'Siap' : (r.status === 'skip' ? 'Lewati' : 'Error');
+                const wkText = Array.isArray(r.weeks) && r.weeks.length ? ('Mg ' + r.weeks.join(',')) : '-';
+                tableRows += `
+                    <tr>
+                        <td><input type="checkbox" name="df-row-${id}" value="${Number(r.index)}" ${isReady ? 'checked' : 'disabled'} onchange="updateBatchConfirmLabel('${id}')"></td>
+                        <td><strong>${escapeHtml(r.name)}</strong><br><span style="color:#475569;">${escapeHtml(r.npm || '-')}</span></td>
+                        <td>${escapeHtml(wkText)}<br><span style="color:#475569;">${r.amount > 0 ? formatRupiahUi(r.amount) : '-'}</span></td>
+                        <td><span class="chatbot-row-status ${statusClass}">${statusText}</span><div style="font-size:10px; color:#475569; margin-top:2px;">${escapeHtml(r.reason || '')}</div></td>
+                    </tr>
+                `;
+            });
+        } else if (draft.kind === 'batch_transactions') {
+            tableHeaders = '<th>Pilih</th><th>Keterangan</th><th>Nominal</th><th>Status</th>';
+            rows.forEach(r => {
+                const isReady = r.status === 'ready';
+                const statusClass = 'is-' + r.status;
+                const statusText = isReady ? 'Siap' : 'Error';
+                tableRows += `
+                    <tr>
+                        <td><input type="checkbox" name="df-row-${id}" value="${Number(r.index)}" ${isReady ? 'checked' : 'disabled'} onchange="updateBatchConfirmLabel('${id}')"></td>
+                        <td><strong>${escapeHtml(r.description)}</strong><br><span style="color:#475569;">${escapeHtml(r.type)} · ${escapeHtml(r.date)}</span></td>
+                        <td style="white-space:nowrap;">${formatRupiahUi(r.amount)}</td>
+                        <td><span class="chatbot-row-status ${statusClass}">${statusText}</span><div style="font-size:10px; color:#475569; margin-top:2px;">${escapeHtml(r.reason || '')}</div></td>
+                    </tr>
+                `;
+            });
+        } else {
+            tableHeaders = '<th>Pilih</th><th>Nama & NPM</th><th>Role / Smt</th><th>Status</th>';
+            rows.forEach(r => {
+                const isReady = r.status === 'ready';
+                const statusClass = 'is-' + r.status;
+                const statusText = isReady ? 'Siap' : (r.status === 'skip' ? 'Lewati' : 'Error');
+                tableRows += `
+                    <tr>
+                        <td><input type="checkbox" name="df-row-${id}" value="${Number(r.index)}" ${isReady ? 'checked' : 'disabled'} onchange="updateBatchConfirmLabel('${id}')"></td>
+                        <td><strong>${escapeHtml(r.name)}</strong><br><span style="color:#475569;">${escapeHtml(r.npm)}</span></td>
+                        <td>${escapeHtml(r.role)}<br><span style="color:#475569;">${escapeHtml(r.semester)}</span></td>
+                        <td><span class="chatbot-row-status ${statusClass}">${statusText}</span><div style="font-size:10px; color:#475569; margin-top:2px;">${escapeHtml(r.reason || '')}</div></td>
+                    </tr>
+                `;
+            });
+        }
+
+        return `
+            <div class="chatbot-draft-stats">
+                <span class="chatbot-stat-pill is-ready">Siap: ${Number(stats.ready || 0)}</span>
+                <span class="chatbot-stat-pill is-skip">Lewati: ${Number(stats.skip || 0)}</span>
+                <span class="chatbot-stat-pill is-error">Error: ${Number(stats.error || 0)}</span>
+            </div>
+            <div class="chatbot-draft-table-wrap">
+                <table class="chatbot-draft-table">
+                    <thead><tr>${tableHeaders}</tr></thead>
+                    <tbody>${tableRows}</tbody>
+                </table>
+            </div>
+        `;
+    }
+
+    window.recalcSingleDuesTotal = function(draftId) {
+        const draft = window._chatbotDraftStore[draftId];
+        if (!draft) return;
+        const checked = document.querySelectorAll(`input[name="df-weeks-${draftId}"]:checked`).length;
+        const totalEl = document.getElementById('df-dues-total-' + draftId);
+        if (totalEl) {
+            totalEl.textContent = 'Estimasi Total: ' + formatRupiahUi(checked * Number(draft.dues_rate || CURRENT_DUES_RATE));
+        }
+    };
+
+    window.updateBatchConfirmLabel = function(draftId) {
+        const count = document.querySelectorAll(`input[name="df-row-${draftId}"]:checked`).length;
+        const btn = document.getElementById('draft-confirm-btn-' + draftId);
+        if (btn) {
+            btn.disabled = count <= 0;
+            btn.textContent = count > 0 ? ('Simpan ' + count + ' Baris Valid') : 'Pilih Minimal 1 Baris';
+        }
+    };
+
+    function collectDraftPayloadFromCard(draftId) {
+        const draft = window._chatbotDraftStore[draftId];
+        if (!draft) return {};
+
+        if (draft.kind === 'single_transaction') {
+            return {
+                type: document.getElementById('df-type-' + draftId)?.value || draft.data.type,
+                amount: document.getElementById('df-amount-' + draftId)?.value || draft.data.amount,
+                date: document.getElementById('df-date-' + draftId)?.value || draft.data.date,
+                description: document.getElementById('df-desc-' + draftId)?.value || draft.data.description,
+            };
+        }
+
+        if (draft.kind === 'single_dues') {
+            const weeks = [];
+            document.querySelectorAll(`input[name="df-weeks-${draftId}"]:checked`).forEach(cb => {
+                weeks.push(Number(cb.value));
+            });
+            return {
+                student_id: Number(document.getElementById('df-student-' + draftId)?.value || 0),
+                month: Number(document.getElementById('df-month-' + draftId)?.value || draft.data.month),
+                year: Number(document.getElementById('df-year-' + draftId)?.value || draft.data.year),
+                weeks: weeks,
+                date: draft.data.date,
+            };
+        }
+
+        const selected = [];
+        document.querySelectorAll(`input[name="df-row-${draftId}"]:checked`).forEach(cb => {
+            selected.push(Number(cb.value));
+        });
+        return { selected_indices: selected };
+    }
+
+    function setDraftCardControlsDisabled(draftId, disabled) {
+        const card = document.getElementById('draft-card-' + draftId);
+        if (!card) return;
+        card.querySelectorAll('button, input, select').forEach(el => {
+            el.disabled = disabled;
+        });
+    }
+
+    window.confirmChatbotDocumentDraft = async function(draftId, btnEl, overridePayload) {
+        const payload = overridePayload || collectDraftPayloadFromCard(draftId);
+        if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.textContent = 'Menyimpan...';
+        }
+        setDraftCardControlsDisabled(draftId, true);
+
+        try {
+            const res = await fetchWithCsrfRetry(CHATBOT_DRAFT_CONFIRM_BASE + '/' + encodeURIComponent(draftId) + '/confirm', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': getCsrfToken(),
+                    'Accept': 'application/json',
+                },
+                body: JSON.stringify(payload),
+            });
+
+            let data = null;
+            try {
+                data = await res.json();
+            } catch (e) {
+                data = { success: false, reply: 'Respons server tidak valid saat menyimpan draft.' };
+            }
+
+            if (res.ok && data && data.success) {
+                if (btnEl) btnEl.textContent = 'Tersimpan';
+                addAiMessage(data.reply);
+
+                if (data.action_executed) {
+                    broadcastClassDataSync();
+                    sessionStorage.setItem('chatbot_keep_open_after_sync', 'true');
+                    try {
+                        sessionStorage.setItem('ups_pending_toast', JSON.stringify({
+                            type: 'success',
+                            title: 'Data Tersimpan',
+                            message: 'Data dari dokumen berhasil dicatat dan disinkronkan.'
+                        }));
+                    } catch (e) {}
+                    if (typeof window.showToast === 'function') {
+                        window.showToast('success', 'Data dari dokumen berhasil dicatat.', { title: 'Data Tersimpan' });
+                    }
+                    setTimeout(() => { window.location.reload(); }, 1300);
+                }
+                return true;
+            }
+
+            const errMsg = (data && data.reply) || 'Gagal menyimpan draft. Periksa kembali isian Anda.';
+            setDraftCardControlsDisabled(draftId, false);
+            if (btnEl) {
+                btnEl.disabled = false;
+                btnEl.textContent = 'Konfirmasi & Simpan';
+            }
+            addAiMessage(errMsg);
+            if (typeof window.showToast === 'function') {
+                window.showToast('error', errMsg, { title: 'Validasi Draft Gagal' });
+            }
+            return false;
+        } catch (err) {
+            setDraftCardControlsDisabled(draftId, false);
+            if (btnEl) {
+                btnEl.disabled = false;
+                btnEl.textContent = 'Konfirmasi & Simpan';
+            }
+            addAiMessage('Koneksi gagal saat menyimpan draft. Silakan coba klik Konfirmasi kembali.');
+            return false;
+        }
+    };
+
+    window.cancelChatbotDocumentDraft = async function(draftId, btnEl) {
+        if (btnEl) btnEl.disabled = true;
+        setDraftCardControlsDisabled(draftId, true);
+
+        try {
+            const res = await fetchWithCsrfRetry(CHATBOT_DRAFT_CONFIRM_BASE + '/' + encodeURIComponent(draftId) + '/cancel', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': getCsrfToken(),
+                    'Accept': 'application/json',
+                },
+            });
+            const data = await res.json().catch(() => null);
+            addAiMessage((data && data.reply) || 'Draft dibatalkan. Tidak ada perubahan data.');
+        } catch (err) {
+            addAiMessage('Draft dibatalkan secara lokal.');
+        }
+    };
+
+    // Drag-and-drop file handler onto chatbot panel
+    (function initChatbotDropzone() {
+        const panel = document.getElementById('chatbot-panel');
+        const overlay = document.getElementById('chatbot-drop-overlay');
+        if (!panel || !overlay) return;
+
+        let dragDepth = 0;
+        panel.addEventListener('dragenter', function(e) {
+            if (!e.dataTransfer || !e.dataTransfer.types || !Array.from(e.dataTransfer.types).includes('Files')) return;
+            e.preventDefault();
+            dragDepth++;
+            overlay.classList.add('is-active');
+        });
+        panel.addEventListener('dragover', function(e) {
+            if (!e.dataTransfer || !e.dataTransfer.types || !Array.from(e.dataTransfer.types).includes('Files')) return;
+            e.preventDefault();
+        });
+        panel.addEventListener('dragleave', function(e) {
+            dragDepth = Math.max(0, dragDepth - 1);
+            if (dragDepth === 0) overlay.classList.remove('is-active');
+        });
+        panel.addEventListener('drop', function(e) {
+            e.preventDefault();
+            dragDepth = 0;
+            overlay.classList.remove('is-active');
+            const files = e.dataTransfer && e.dataTransfer.files;
+            if (files && files.length > 0) {
+                stageChatbotFile(files[0]);
+            }
+        });
+    })();
+
+    // Google Lens style live camera scanner
+    function setLensStatus(message) {
+        const el = document.getElementById('lens-status-bar');
+        if (el) el.textContent = message;
+    }
+
+    function stopLensStream() {
+        stopLensAutoScan();
+        if (lensStream) {
+            lensStream.getTracks().forEach(track => {
+                try { track.stop(); } catch (e) {}
+            });
+            lensStream = null;
+        }
+        lensTorchEnabled = false;
+        const torchBtn = document.getElementById('lens-torch-btn');
+        if (torchBtn) {
+            torchBtn.style.display = 'none';
+            torchBtn.classList.remove('is-active');
+        }
+    }
+
+    async function startLensCamera() {
+        stopLensStream();
+        const video = document.getElementById('lens-video');
+        const frozenImg = document.getElementById('lens-frozen-img');
+        const fallback = document.getElementById('lens-fallback-box');
+        const fallbackText = document.getElementById('lens-fallback-text');
+        const reticle = document.getElementById('lens-reticle');
+        const chips = document.getElementById('lens-overlay-chips');
+        const liveControls = document.getElementById('lens-live-controls');
+        const resultSheet = document.getElementById('lens-result-sheet');
+
+        if (frozenImg) frozenImg.style.display = 'none';
+        if (chips) { chips.innerHTML = ''; chips.classList.remove('is-visible'); }
+        if (liveControls) liveControls.style.display = 'block';
+        if (resultSheet) resultSheet.classList.remove('is-visible');
+        if (fallback) fallback.classList.remove('is-visible');
+        if (reticle) reticle.classList.remove('is-scanning');
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            setLensStatus('Kamera tidak tersedia di browser ini');
+            if (fallbackText) {
+                fallbackText.textContent = 'Browser atau koneksi saat ini belum mendukung akses kamera langsung (pastikan menggunakan HTTPS atau localhost). Anda dapat memilih foto dokumen langsung dari galeri.';
+            }
+            if (fallback) fallback.classList.add('is-visible');
+            return;
+        }
+
+        setLensStatus('Meminta izin kamera...');
+        try {
+            lensStream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    facingMode: { ideal: lensFacingMode },
+                    width: { ideal: 1280 },
+                    height: { ideal: 960 },
+                },
+                audio: false,
+            });
+
+            if (video) {
+                video.srcObject = lensStream;
+                video.style.display = 'block';
+                await video.play().catch(() => {});
+            }
+
+            // Show torch control only when hardware reports torch capability.
+            const track = lensStream.getVideoTracks()[0];
+            if (track && typeof track.getCapabilities === 'function') {
+                const caps = track.getCapabilities();
+                const torchBtn = document.getElementById('lens-torch-btn');
+                if (caps && caps.torch && torchBtn) {
+                    torchBtn.style.display = 'inline-flex';
+                }
+            }
+
+            setLensStatus('Arahkan dokumen ke dalam bingkai lalu klik Jepret & Baca atau aktifkan Pindai Otomatis');
+        } catch (err) {
+            setLensStatus('Kamera tidak dapat diakses');
+            if (fallbackText) {
+                const isDenied = err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError');
+                fallbackText.textContent = isDenied
+                    ? 'Izin kamera ditolak oleh pengguna atau browser. Izinkan kamera di pengaturan situs atau pilih foto langsung dari penyimpanan.'
+                    : 'Perangkat kamera tidak ditemukan atau sedang digunakan aplikasi lain. Anda tetap dapat memilih foto nota atau berkas dari galeri.';
+            }
+            if (fallback) fallback.classList.add('is-visible');
+        }
+    }
+
+    window.openChatbotLensModal = function() {
+        const modal = document.getElementById('chatbot-lens-modal');
+        if (!modal) return;
+        lensActiveDraft = null;
+        modal.classList.add('is-open');
+        document.body.style.overflow = 'hidden';
+        startLensCamera();
+        setTimeout(() => {
+            const closeBtn = document.getElementById('lens-close-btn');
+            if (closeBtn) closeBtn.focus();
+        }, 120);
+    };
+
+    window.closeChatbotLensModal = function() {
+        stopLensStream();
+        const modal = document.getElementById('chatbot-lens-modal');
+        if (modal) modal.classList.remove('is-open');
+        document.body.style.overflow = '';
+    };
+
+    window.switchLensCamera = function() {
+        lensFacingMode = lensFacingMode === 'environment' ? 'user' : 'environment';
+        startLensCamera();
+    };
+
+    window.toggleLensTorch = async function() {
+        if (!lensStream) return;
+        const track = lensStream.getVideoTracks()[0];
+        if (!track || typeof track.applyConstraints !== 'function') return;
+        try {
+            lensTorchEnabled = !lensTorchEnabled;
+            await track.applyConstraints({ advanced: [{ torch: lensTorchEnabled }] });
+            const btn = document.getElementById('lens-torch-btn');
+            if (btn) btn.classList.toggle('is-active', lensTorchEnabled);
+        } catch (err) {
+            lensTorchEnabled = false;
+        }
+    };
+
+    window.pickFileFromLensFallback = function() {
+        closeChatbotLensModal();
+        if (!chatbotIsOpen) openChatbotPanel(false);
+        triggerChatbotFilePicker();
+    };
+
+    function stopLensAutoScan() {
+        lensAutoActive = false;
+        lensLastMotionFrame = null;
+        if (lensAutoTimer) {
+            clearInterval(lensAutoTimer);
+            lensAutoTimer = null;
+        }
+        const autoBtn = document.getElementById('lens-auto-btn');
+        const reticle = document.getElementById('lens-reticle');
+        if (autoBtn) {
+            autoBtn.setAttribute('aria-pressed', 'false');
+            autoBtn.classList.remove('is-auto-on');
+            autoBtn.textContent = 'Pindai Otomatis';
+        }
+        if (reticle && !lensRequestBusy) {
+            reticle.classList.remove('is-scanning');
+        }
+    }
+
+    function isLensFrameSteady(video) {
+        const mCanvas = document.getElementById('lens-motion-canvas');
+        if (!mCanvas || !video || video.videoWidth < 64) return true;
+        const ctx = mCanvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return true;
+        ctx.drawImage(video, 0, 0, 64, 48);
+        const current = ctx.getImageData(0, 0, 64, 48).data;
+        if (!lensLastMotionFrame) {
+            lensLastMotionFrame = new Uint8ClampedArray(current);
+            return true;
+        }
+        let diffSum = 0;
+        for (let i = 0; i < current.length; i += 16) {
+            diffSum += Math.abs(current[i] - lensLastMotionFrame[i]);
+        }
+        const avgDiff = diffSum / (current.length / 16);
+        lensLastMotionFrame = new Uint8ClampedArray(current);
+        return avgDiff < 18;
+    }
+
+    window.toggleLensAutoScan = function() {
+        if (!lensStream) {
+            setLensStatus('Aktifkan kamera terlebih dahulu atau pilih dari Galeri');
+            return;
+        }
+        if (lensAutoActive) {
+            stopLensAutoScan();
+            setLensStatus('Pindai otomatis dijeda. Klik Jepret & Baca atau nyalakan kembali.');
+            return;
+        }
+        lensAutoActive = true;
+        const autoBtn = document.getElementById('lens-auto-btn');
+        const reticle = document.getElementById('lens-reticle');
+        if (autoBtn) {
+            autoBtn.setAttribute('aria-pressed', 'true');
+            autoBtn.classList.add('is-auto-on');
+            autoBtn.textContent = 'Jeda Otomatis';
+        }
+        if (reticle) reticle.classList.add('is-scanning');
+        setLensStatus('Pindai otomatis aktif: tahan kamera stabil pada dokumen...');
+
+        lensAutoTimer = setInterval(() => {
+            if (!lensAutoActive || lensRequestBusy || lensActiveDraft) return;
+            const video = document.getElementById('lens-video');
+            if (!video || video.readyState < 2) return;
+            if (!isLensFrameSteady(video)) {
+                setLensStatus('Kamera masih bergerak, tahan stabil sebentar...');
+                return;
+            }
+            sendLensFrameToGemini('auto');
+        }, 3500);
+    };
+
+    window.captureLensManual = function() {
+        if (!lensStream) {
+            pickFileFromLensFallback();
+            return;
+        }
+        sendLensFrameToGemini('manual');
+    };
+
+    function snapshotLensVideoDataUrl() {
+        const video = document.getElementById('lens-video');
+        const canvas = document.getElementById('lens-capture-canvas');
+        if (!video || !canvas || video.videoWidth < 64) return null;
+
+        const maxDim = 1280;
+        const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
+        canvas.width = Math.max(64, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(64, Math.round(video.videoHeight * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', 0.84);
+    }
+
+    async function sendLensFrameToGemini(mode) {
+        if (lensRequestBusy) return;
+        const dataUrl = snapshotLensVideoDataUrl();
+        if (!dataUrl) {
+            setLensStatus('Frame kamera belum siap. Tunggu 1 detik lalu coba lagi.');
+            return;
+        }
+
+        lensRequestBusy = true;
+        const captureBtn = document.getElementById('lens-capture-btn');
+        const reticle = document.getElementById('lens-reticle');
+        if (captureBtn) captureBtn.disabled = true;
+        if (reticle) reticle.classList.add('is-scanning');
+        setLensStatus('Gemini Vision sedang memvalidasi dan membaca dokumen...');
+
+        try {
+            const note = document.getElementById('lens-note-input')?.value.trim() || '';
+            const res = await fetchWithCsrfRetry(CHATBOT_LENS_URL, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': getCsrfToken(),
+                    'Accept': 'application/json',
+                },
+                body: JSON.stringify({
+                    image_data: dataUrl,
+                    note: note,
+                    mode: mode,
+                }),
+            });
+
+            const data = await res.json().catch(() => null);
+
+            if (res.ok && data && data.detected && data.draft) {
+                stopLensAutoScan();
+                showLensDetectedResult(data.draft, dataUrl);
+                return;
+            }
+
+            if (mode === 'auto' && data && data.success && !data.detected) {
+                setLensStatus(data.hint || 'Mencari dokumen valid di bingkai...');
+                return;
+            }
+
+            const errMsg = (data && data.reply) || 'Dokumen belum terbaca jelas. Coba dekatkan kamera dan pastikan pencahayaan cukup.';
+            setLensStatus(errMsg);
+            if (mode === 'manual' && typeof window.showToast === 'function') {
+                window.showToast('warning', errMsg, { title: 'Validasi Kamera' });
+            }
+        } catch (err) {
+            setLensStatus('Koneksi ke server gagal saat memindai. Periksa internet Anda.');
+        } finally {
+            lensRequestBusy = false;
+            if (captureBtn) captureBtn.disabled = false;
+            if (reticle && !lensAutoActive) reticle.classList.remove('is-scanning');
+        }
+    }
+
+    function showLensDetectedResult(draft, snapshotDataUrl) {
+        lensActiveDraft = draft;
+        window._chatbotDraftStore[draft.draft_id] = draft;
+
+        const video = document.getElementById('lens-video');
+        const frozenImg = document.getElementById('lens-frozen-img');
+        const reticle = document.getElementById('lens-reticle');
+        const chipsEl = document.getElementById('lens-overlay-chips');
+        const liveControls = document.getElementById('lens-live-controls');
+        const resultSheet = document.getElementById('lens-result-sheet');
+        const summaryEl = document.getElementById('lens-result-summary');
+        const warnEl = document.getElementById('lens-result-warnings');
+        const confirmBtn = document.getElementById('lens-quick-confirm-btn');
+
+        if (video) video.style.display = 'none';
+        if (frozenImg) {
+            frozenImg.src = snapshotDataUrl;
+            frozenImg.style.display = 'block';
+        }
+        if (reticle) reticle.classList.remove('is-scanning');
+        setLensStatus('Dokumen tervalidasi oleh Gemini Vision');
+
+        if (chipsEl) {
+            const highlights = Array.isArray(draft.lens_highlights) && draft.lens_highlights.length > 0
+                ? draft.lens_highlights
+                : buildFallbackHighlights(draft);
+            chipsEl.innerHTML = highlights.map(ch =>
+                `<span class="lens-chip"><strong>${escapeHtml(ch.label)}:</strong>${escapeHtml(ch.value)}</span>`
+            ).join('');
+            chipsEl.classList.toggle('is-visible', highlights.length > 0);
+        }
+
+        if (summaryEl) {
+            summaryEl.innerHTML = `<strong>${escapeHtml(draft.title)}</strong><div style="margin-top:4px; color:#e2e8f0;">${escapeHtml(draft.summary || '')}</div>`;
+        }
+
+        if (warnEl) {
+            if (Array.isArray(draft.warnings) && draft.warnings.length > 0) {
+                warnEl.innerHTML = draft.warnings.map(w => '<div>• ' + escapeHtml(w) + '</div>').join('');
+                warnEl.style.display = 'block';
+            } else {
+                warnEl.style.display = 'none';
+            }
+        }
+
+        if (confirmBtn) {
+            const needsManualPick = (draft.kind === 'single_dues' && !draft.data?.student_id)
+                || (draft.stats && Number(draft.stats.ready || 0) <= 0);
+            confirmBtn.disabled = needsManualPick;
+            confirmBtn.textContent = needsManualPick
+                ? 'Lengkapi Data via Edit di Chat'
+                : 'Konfirmasi & Simpan ke Database';
+        }
+
+        if (liveControls) liveControls.style.display = 'none';
+        if (resultSheet) resultSheet.classList.add('is-visible');
+    }
+
+    function buildFallbackHighlights(draft) {
+        const list = [];
+        if (draft.kind === 'single_transaction' && draft.data) {
+            list.push({ label: 'Jenis', value: draft.data.type === 'pemasukan' ? 'Pemasukan' : 'Pengeluaran' });
+            list.push({ label: 'Nominal', value: formatRupiahUi(draft.data.amount) });
+            if (draft.data.date) list.push({ label: 'Tanggal', value: draft.data.date });
+        } else if (draft.kind === 'single_dues' && draft.data) {
+            list.push({ label: 'Mahasiswa', value: draft.data.student_name || 'Pilih manual' });
+            list.push({ label: 'Nominal', value: formatRupiahUi(draft.data.calculated_amount) });
+        } else if (draft.stats) {
+            list.push({ label: 'Baris Siap', value: String(draft.stats.ready || 0) + ' dari ' + String(draft.stats.total || 0) });
+        }
+        return list;
+    }
+
+    window.confirmLensDraftDirectly = async function() {
+        if (!lensActiveDraft) return;
+        const draft = lensActiveDraft;
+        const btn = document.getElementById('lens-quick-confirm-btn');
+
+        let payload = {};
+        if (draft.kind === 'single_transaction') {
+            payload = {
+                type: draft.data.type,
+                amount: draft.data.amount,
+                date: draft.data.date,
+                description: draft.data.description,
+            };
+        } else if (draft.kind === 'single_dues') {
+            payload = {
+                student_id: draft.data.student_id,
+                month: draft.data.month,
+                year: draft.data.year,
+                weeks: draft.data.weeks,
+                date: draft.data.date,
+            };
+        } else if (Array.isArray(draft.rows)) {
+            payload = {
+                selected_indices: draft.rows.filter(r => r.status === 'ready').map(r => r.index),
+            };
+        }
+
+        if (!chatbotIsOpen) openChatbotPanel(false);
+        addUserMessage('Memindai dokumen melalui kamera langsung');
+        const ok = await confirmChatbotDocumentDraft(draft.draft_id, btn, payload);
+        if (ok) {
+            lensActiveDraft = null;
+            closeChatbotLensModal();
+        }
+    };
+
+    window.moveLensDraftToChat = function() {
+        if (!lensActiveDraft) return;
+        const draft = lensActiveDraft;
+        lensActiveDraft = null;
+        closeChatbotLensModal();
+        if (!chatbotIsOpen) openChatbotPanel(false);
+        addUserMessage('Memindai dokumen melalui kamera langsung');
+        renderDocumentDraftMessage(draft);
+    };
+
+    window.resumeLensScanning = async function(cancelCurrent) {
+        if (cancelCurrent && lensActiveDraft) {
+            const oldId = lensActiveDraft.draft_id;
+            lensActiveDraft = null;
+            fetchWithCsrfRetry(CHATBOT_DRAFT_CONFIRM_BASE + '/' + encodeURIComponent(oldId) + '/cancel', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'X-CSRF-TOKEN': getCsrfToken(), 'Accept': 'application/json' },
+            }).catch(() => {});
+        }
+        const video = document.getElementById('lens-video');
+        const frozenImg = document.getElementById('lens-frozen-img');
+        const chips = document.getElementById('lens-overlay-chips');
+        const liveControls = document.getElementById('lens-live-controls');
+        const resultSheet = document.getElementById('lens-result-sheet');
+
+        if (frozenImg) frozenImg.style.display = 'none';
+        if (video) video.style.display = 'block';
+        if (chips) { chips.innerHTML = ''; chips.classList.remove('is-visible'); }
+        if (resultSheet) resultSheet.classList.remove('is-visible');
+        if (liveControls) liveControls.style.display = 'block';
+        setLensStatus('Arahkan dokumen ke dalam bingkai lalu klik Jepret & Baca atau aktifkan Pindai Otomatis');
+    };
+    @endif
 </script>
 @endif
 

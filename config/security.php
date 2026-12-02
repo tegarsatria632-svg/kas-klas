@@ -31,7 +31,7 @@ return [
     'referrer_policy' => env('SECURITY_REFERRER_POLICY', 'strict-origin-when-cross-origin'),
     'permissions_policy' => env(
         'SECURITY_PERMISSIONS_POLICY',
-        'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
+        'camera=(self), microphone=(), geolocation=(), payment=(), usb=()'
     ),
 
     /*
@@ -82,6 +82,7 @@ return [
             'script-src' => ["'self'", "'unsafe-inline'"],
             'style-src' => ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
             'img-src' => ["'self'", 'data:', 'blob:'],
+            'media-src' => ["'self'", 'blob:'],
             'font-src' => ["'self'", 'https://fonts.gstatic.com', 'data:'],
             'connect-src' => ["'self'"],
             'object-src' => ["'none'"],
