@@ -183,7 +183,12 @@ class ChatbotFileParserService
             return null;
         }
 
-        $publicPath = 'notes/' . Str::uuid()->toString() . '.jpg';
+        $ext = strtolower(pathinfo($tempPath, PATHINFO_EXTENSION));
+        if (!in_array($ext, ['jpg', 'jpeg', 'png', 'webp'], true)) {
+            $ext = 'jpg';
+        }
+
+        $publicPath = 'notes/' . Str::uuid()->toString() . '.' . $ext;
         Storage::disk('public')->put($publicPath, $bytes);
         Storage::disk('local')->delete($tempPath);
 
@@ -235,37 +240,113 @@ class ChatbotFileParserService
             return ['success' => false, 'error' => 'Dimensi gambar tidak wajar (minimal 32x32 dan maksimal 8000x8000 piksel).'];
         }
 
-        // Re-encode through GD to strip EXIF metadata and neutralize polyglot payloads.
-        $cleanJpeg = $this->reencodeImageToCleanJpeg($rawBytes, $width, $height);
-        if ($cleanJpeg === null) {
-            return ['success' => false, 'error' => 'Gagal memproses sanitasi gambar di server. Coba simpan ulang sebagai JPG atau PNG.'];
+        // Sanitize via GD or Imagick when available, falling back to strict binary validation.
+        $sanitized = $this->sanitizeImageBytes($rawBytes, $detectedMime, $width, $height);
+        if (empty($sanitized['success'])) {
+            return [
+                'success' => false,
+                'error' => $sanitized['error'] ?? 'Gagal memproses sanitasi gambar di server. Coba simpan ulang sebagai JPG atau PNG.',
+            ];
         }
 
-        $cleanHash = hash('sha256', $cleanJpeg);
-        $tempPath = $this->storeQuarantineBytes($userId, $cleanJpeg, 'jpg');
+        $cleanBytes = $sanitized['bytes'];
+        $outMime = $sanitized['mime'];
+        $outExt = $sanitized['ext'];
+        $cleanHash = hash('sha256', $cleanBytes);
+        $tempPath = $this->storeQuarantineBytes($userId, $cleanBytes, $outExt);
 
         return [
             'success' => true,
             'kind' => 'image',
-            'mime' => 'image/jpeg',
+            'mime' => $outMime,
             'original_name' => $originalName,
             'temp_path' => $tempPath,
             'file_hash' => $rawHash,
             'normalized_hash' => $cleanHash,
-            'binary' => $cleanJpeg,
+            'binary' => $cleanBytes,
             'is_image' => true,
             'width' => $width,
             'height' => $height,
         ];
     }
 
-    private function reencodeImageToCleanJpeg(string $rawBytes, int $srcW, int $srcH): ?string
+    private function sanitizeImageBytes(string $rawBytes, string $detectedMime, int $srcW, int $srcH): array
     {
-        if (!function_exists('imagecreatefromstring')) {
-            return null;
+        // High-resolution phone photos need extra memory while decoding RGBA pixels.
+        @ini_set('memory_limit', '256M');
+
+        // Tier 1: PHP GD re-encode strips EXIF metadata and trailing polyglot payloads.
+        if (function_exists('imagecreatetruecolor') && function_exists('imagejpeg')) {
+            $gdOut = $this->reencodeWithGd($rawBytes, $detectedMime, $srcW, $srcH);
+            if ($gdOut !== null) {
+                return ['success' => true, 'bytes' => $gdOut, 'mime' => 'image/jpeg', 'ext' => 'jpg'];
+            }
         }
 
-        $src = @imagecreatefromstring($rawBytes);
+        // Tier 2: Imagick re-encode if available on the host.
+        if (class_exists('Imagick')) {
+            try {
+                $im = new \Imagick();
+                $im->readImageBlob($rawBytes);
+                $im->stripImage();
+                if ($srcW > self::MAX_IMAGE_DIMENSION || $srcH > self::MAX_IMAGE_DIMENSION) {
+                    $im->thumbnailImage(self::MAX_IMAGE_DIMENSION, self::MAX_IMAGE_DIMENSION, true);
+                }
+                $im->setImageFormat('jpeg');
+                $im->setImageCompressionQuality(86);
+                $blob = $im->getImageBlob();
+                $im->clear();
+                $im->destroy();
+                if (is_string($blob) && $blob !== '') {
+                    return ['success' => true, 'bytes' => $blob, 'mime' => 'image/jpeg', 'ext' => 'jpg'];
+                }
+            } catch (\Throwable $e) {
+                // Fall through to strict binary validation.
+            }
+        }
+
+        // Tier 3: Strict magic-byte + anti-polyglot guard when server lacks GD/Imagick.
+        if (!$this->hasValidImageMagicHeader($rawBytes, $detectedMime)) {
+            return ['success' => false, 'error' => 'Header biner gambar tidak cocok dengan format JPG, PNG, atau WEBP.'];
+        }
+
+        if ($this->containsEmbeddedScriptPayload($rawBytes)) {
+            return ['success' => false, 'error' => 'Gambar ditolak karena terdeteksi memuat potongan kode berbahaya.'];
+        }
+
+        $extMap = [
+            'image/jpeg' => 'jpg',
+            'image/png' => 'png',
+            'image/webp' => 'webp',
+        ];
+
+        return [
+            'success' => true,
+            'bytes' => $rawBytes,
+            'mime' => $detectedMime,
+            'ext' => $extMap[$detectedMime] ?? 'jpg',
+        ];
+    }
+
+    private function reencodeWithGd(string $rawBytes, string $detectedMime, int $srcW, int $srcH): ?string
+    {
+        $src = function_exists('imagecreatefromstring') ? @imagecreatefromstring($rawBytes) : false;
+
+        if (!$src) {
+            $tmpFile = @tempnam(sys_get_temp_dir(), 'kasimg_');
+            if ($tmpFile !== false) {
+                @file_put_contents($tmpFile, $rawBytes);
+                if ($detectedMime === 'image/jpeg' && function_exists('imagecreatefromjpeg')) {
+                    $src = @imagecreatefromjpeg($tmpFile);
+                } elseif ($detectedMime === 'image/png' && function_exists('imagecreatefrompng')) {
+                    $src = @imagecreatefrompng($tmpFile);
+                } elseif ($detectedMime === 'image/webp' && function_exists('imagecreatefromwebp')) {
+                    $src = @imagecreatefromwebp($tmpFile);
+                }
+                @unlink($tmpFile);
+            }
+        }
+
         if (!$src) {
             return null;
         }
@@ -274,7 +355,7 @@ class ChatbotFileParserService
         $dstW = max(1, (int) round($srcW * $scale));
         $dstH = max(1, (int) round($srcH * $scale));
 
-        $dst = imagecreatetruecolor($dstW, $dstH);
+        $dst = @imagecreatetruecolor($dstW, $dstH);
         if (!$dst) {
             imagedestroy($src);
             return null;
@@ -293,6 +374,25 @@ class ChatbotFileParserService
         imagedestroy($dst);
 
         return ($ok && is_string($output) && $output !== '') ? $output : null;
+    }
+
+    private function hasValidImageMagicHeader(string $rawBytes, string $mime): bool
+    {
+        if ($mime === 'image/jpeg') {
+            return substr($rawBytes, 0, 3) === "\xFF\xD8\xFF";
+        }
+        if ($mime === 'image/png') {
+            return substr($rawBytes, 0, 8) === "\x89PNG\r\n\x1a\n";
+        }
+        if ($mime === 'image/webp') {
+            return substr($rawBytes, 0, 4) === 'RIFF' && substr($rawBytes, 8, 4) === 'WEBP';
+        }
+        return false;
+    }
+
+    private function containsEmbeddedScriptPayload(string $rawBytes): bool
+    {
+        return (bool) preg_match('/<\?php|<\?=|<script\b|<\/script>/i', $rawBytes);
     }
 
     private function detectRealMime(?string $filePath, string $rawBytes): string

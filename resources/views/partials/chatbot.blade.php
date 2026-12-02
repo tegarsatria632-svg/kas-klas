@@ -3512,22 +3512,65 @@
         stageChatbotFile(file);
     };
 
-    function stageChatbotFile(file) {
+    function compressImageFileForUpload(file) {
+        return new Promise((resolve) => {
+            const img = new Image();
+            const objUrl = URL.createObjectURL(file);
+            img.onload = function() {
+                URL.revokeObjectURL(objUrl);
+                const maxDim = 1600;
+                const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+                const w = Math.max(32, Math.round((img.naturalWidth || 1) * scale));
+                const h = Math.max(32, Math.round((img.naturalHeight || 1) * scale));
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) { resolve(file); return; }
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, w, h);
+                ctx.drawImage(img, 0, 0, w, h);
+                canvas.toBlob((blob) => {
+                    if (!blob || blob.size <= 0) { resolve(file); return; }
+                    const baseName = file.name.replace(/\.[^.]+$/, '') || 'dokumen';
+                    resolve(new File([blob], baseName + '.jpg', { type: 'image/jpeg' }));
+                }, 'image/jpeg', 0.86);
+            };
+            img.onerror = function() {
+                URL.revokeObjectURL(objUrl);
+                resolve(file);
+            };
+            img.src = objUrl;
+        });
+    }
+
+    async function stageChatbotFile(file) {
         const maxBytes = 4 * 1024 * 1024;
+        const maxRawImageBytes = 15 * 1024 * 1024;
         const allowedExt = ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'csv', 'xlsx'];
         const ext = (file.name.split('.').pop() || '').toLowerCase();
+        const isImg = ['jpg', 'jpeg', 'png', 'webp'].includes(ext);
 
         if (!allowedExt.includes(ext)) {
             addAiMessage('Format berkas tidak didukung. Gunakan JPG, PNG, WEBP, PDF, CSV, atau XLSX.');
             return;
         }
-        if (file.size <= 0 || file.size > maxBytes) {
-            addAiMessage('Ukuran berkas melebihi batas maksimal 4 MB.');
+        if (file.size <= 0 || (!isImg && file.size > maxBytes) || (isImg && file.size > maxRawImageBytes)) {
+            addAiMessage(isImg ? 'Ukuran foto terlalu besar (maksimal 15 MB).' : 'Ukuran berkas melebihi batas maksimal 4 MB.');
             return;
         }
 
+        let preparedFile = file;
+        if (isImg && file.size > 1500000) {
+            preparedFile = await compressImageFileForUpload(file);
+            if (preparedFile.size > maxBytes) {
+                addAiMessage('Ukuran gambar masih melebihi 4 MB setelah kompresi. Coba ambil foto lebih dekat.');
+                return;
+            }
+        }
+
         clearStagedChatbotFile();
-        stagedChatbotFile = file;
+        stagedChatbotFile = preparedFile;
 
         const bar = document.getElementById('chatbot-file-staging');
         const thumb = document.getElementById('chatbot-staging-thumb');
@@ -3535,11 +3578,11 @@
         const nameEl = document.getElementById('chatbot-staging-name');
         const subEl = document.getElementById('chatbot-staging-sub');
 
-        if (nameEl) nameEl.textContent = file.name;
-        if (subEl) subEl.textContent = formatFileSize(file.size) + ' · Siap dipindai, klik Kirim';
+        if (nameEl) nameEl.textContent = preparedFile.name;
+        if (subEl) subEl.textContent = formatFileSize(preparedFile.size) + ' · Siap dipindai, klik Kirim';
 
-        if (['jpg', 'jpeg', 'png', 'webp'].includes(ext) && thumb && icon) {
-            stagedChatbotThumbUrl = URL.createObjectURL(file);
+        if (isImg && thumb && icon) {
+            stagedChatbotThumbUrl = URL.createObjectURL(preparedFile);
             thumb.src = stagedChatbotThumbUrl;
             thumb.style.display = 'block';
             icon.style.display = 'none';

@@ -1,8 +1,8 @@
 FROM dunglas/frankenphp:1-php8.3-bookworm AS base
 
 RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
-    && printf "error_reporting = E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED\ndisplay_errors = Off\nlog_errors = On\nexpose_php = Off\n" > "$PHP_INI_DIR/conf.d/zz-laravel.ini" \
-    && install-php-extensions intl zip pdo_pgsql pgsql
+    && printf "error_reporting = E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED\ndisplay_errors = Off\nlog_errors = On\nexpose_php = Off\nupload_max_filesize = 8M\npost_max_size = 10M\nmemory_limit = 256M\n" > "$PHP_INI_DIR/conf.d/zz-laravel.ini" \
+    && install-php-extensions intl zip pdo_pgsql pgsql gd
 
 WORKDIR /app
 
@@ -33,7 +33,7 @@ COPY --from=dependencies --chown=www-data:www-data /app /app
 COPY --chown=www-data:www-data Caddyfile /etc/frankenphp/Caddyfile
 
 RUN setcap CAP_NET_BIND_SERVICE=+eip /usr/local/bin/frankenphp \
-    && mkdir -p /app/storage/app/public \
+    && mkdir -p /app/storage/app/public/notes /app/storage/app/chatbot_tmp \
     && ln -sfn /app/storage/app/public /app/public/storage \
     && sed -i 's/\r$//' /app/docker-entrypoint.sh \
     && chmod +x /app/docker-entrypoint.sh \

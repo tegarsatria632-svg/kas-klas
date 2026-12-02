@@ -108,6 +108,7 @@ class ChatbotDocumentCrudService
             'summary' => $visionData['summary'] ?: $payload['title'],
             'original_name' => $ingestedFile['original_name'] ?? 'dokumen',
             'temp_path' => $ingestedFile['temp_path'] ?? null,
+            'mime' => $ingestedFile['mime'] ?? 'image/jpeg',
             'is_image' => !empty($ingestedFile['is_image']),
             'file_hash' => $ingestedFile['file_hash'] ?? null,
             'normalized_hash' => $ingestedFile['normalized_hash'] ?? null,

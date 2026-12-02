@@ -321,9 +321,12 @@ class ChatbotDocumentController extends Controller
         }
 
         $bytes = Storage::disk('local')->get($tempPath);
+        $mime = in_array($draft['mime'] ?? '', ['image/jpeg', 'image/png', 'image/webp'], true)
+            ? $draft['mime']
+            : 'image/jpeg';
 
         return response($bytes, 200, [
-            'Content-Type' => 'image/jpeg',
+            'Content-Type' => $mime,
             'X-Content-Type-Options' => 'nosniff',
             'Cache-Control' => 'private, no-store, max-age=0',
         ]);
