@@ -95,16 +95,30 @@ class ChatbotDocumentCrudService
             $warnings = array_merge($warnings, $payload['warnings']);
         }
 
+        $confidence = $visionData['confidence'] ?? 'medium';
+        if (!empty($payload['force_confidence_cap']) && $confidence === 'high') {
+            $confidence = $payload['force_confidence_cap'];
+        }
+
+        $validationChecks = is_array($visionData['validation_checks'] ?? null)
+            ? $visionData['validation_checks']
+            : [];
+        if (isset($payload['server_math_consistent']) && is_bool($payload['server_math_consistent'])) {
+            $validationChecks['math_consistent'] = $payload['server_math_consistent'];
+        }
+
         $draft = [
             'draft_id' => $draftId,
             'user_id' => $user->id,
             'user_role' => $user->role,
             'source' => $source,
             'ai_model' => $aiModel,
+            'verification_passes' => (int) ($visionData['verification_passes'] ?? 1),
+            'validation_checks' => $validationChecks,
             'kind' => $payload['kind'],
             'title' => $payload['title'],
             'document_type' => $docType,
-            'confidence' => $visionData['confidence'] ?? 'medium',
+            'confidence' => $confidence,
             'summary' => $visionData['summary'] ?: $payload['title'],
             'original_name' => $ingestedFile['original_name'] ?? 'dokumen',
             'temp_path' => $ingestedFile['temp_path'] ?? null,
@@ -858,6 +872,7 @@ class ChatbotDocumentCrudService
     {
         $rows = is_array($draft['rows'] ?? null) ? $draft['rows'] : [];
         $selectedIndices = $this->resolveSelectedRowIndices($rows, $overrides);
+        $editedRows = is_array($overrides['edited_rows'] ?? null) ? $overrides['edited_rows'] : [];
         $activeSemester = AcademicService::getActiveSemester();
 
         $toCreate = [];
@@ -866,12 +881,24 @@ class ChatbotDocumentCrudService
 
         foreach ($selectedIndices as $idx) {
             $row = $rows[$idx] ?? null;
-            if (!$row || ($row['status'] ?? '') !== 'ready') {
+            if (!$row) {
                 continue;
             }
 
-            $name = ucwords(strtolower(trim((string) ($row['name'] ?? ''))));
-            $npm = trim((string) ($row['npm'] ?? ''));
+            $edited = isset($editedRows[$idx]) && is_array($editedRows[$idx])
+                ? $editedRows[$idx]
+                : (isset($editedRows[(string) $idx]) && is_array($editedRows[(string) $idx]) ? $editedRows[(string) $idx] : null);
+
+            // Allow previously error rows to succeed only when the officer explicitly corrected them inline.
+            if (($row['status'] ?? '') !== 'ready' && $edited === null) {
+                continue;
+            }
+
+            $rawName = $edited !== null && isset($edited['name']) ? (string) $edited['name'] : (string) ($row['name'] ?? '');
+            $rawNpm = $edited !== null && isset($edited['npm']) ? (string) $edited['npm'] : (string) ($row['npm'] ?? '');
+
+            $name = trim(preg_replace('/\s+/', ' ', $rawName));
+            $npm = preg_replace('/\s+/', '', trim($rawNpm));
             $role = in_array($row['role'] ?? 'mahasiswa', ['mahasiswa', 'bendahara', 'ketua'], true)
                 ? $row['role']
                 : 'mahasiswa';
@@ -881,12 +908,12 @@ class ChatbotDocumentCrudService
             $rawPw = trim((string) ($row['password'] ?? ''));
             $finalPw = strlen($rawPw) >= 6 ? $rawPw : $npm;
 
-            if ($name === '' || strlen($npm) < 3 || strlen($npm) > 30 || preg_match('/\s/', $npm)) {
+            if ($name === '' || mb_strlen($name) > 100 || strlen($npm) < 3 || strlen($npm) > 30 || preg_match('/\s/', $npm)) {
                 continue;
             }
 
             $lowerName = strtolower($name);
-            if (isset($seenNpms[$npm]) || isset($seenNames[$lowerName])) {
+            if (isset($seenNpms[strtolower($npm)]) || isset($seenNames[$lowerName])) {
                 continue;
             }
 
@@ -898,7 +925,7 @@ class ChatbotDocumentCrudService
                 continue;
             }
 
-            $seenNpms[$npm] = true;
+            $seenNpms[strtolower($npm)] = true;
             $seenNames[$lowerName] = true;
 
             $toCreate[] = [
@@ -1001,7 +1028,42 @@ class ChatbotDocumentCrudService
         $desc = substr($desc, 0, 200);
 
         $warnings = [];
+        $forceConfidenceCap = null;
+        $serverMathConsistent = null;
+
+        $items = [];
+        $itemsSum = 0;
+        if (!empty($extracted['items']) && is_array($extracted['items'])) {
+            foreach ($extracted['items'] as $it) {
+                if (!is_array($it) || empty($it['name'])) {
+                    continue;
+                }
+                $price = max(0, (int) round((float) ($it['price'] ?? 0)));
+                $qty = max(1, (int) ($it['qty'] ?? 1));
+                $items[] = [
+                    'name' => substr(trim((string) $it['name']), 0, 80),
+                    'qty' => $qty,
+                    'price' => $price,
+                ];
+                $itemsSum += $price;
+            }
+        }
+
+        if ($itemsSum > 0 && $amount >= 500) {
+            $diffRatio = abs($itemsSum - $amount) / max($amount, 1);
+            if ($diffRatio <= 0.12) {
+                $serverMathConsistent = true;
+            } else {
+                $serverMathConsistent = false;
+                $forceConfidenceCap = 'medium';
+                $warnings[] = 'Jumlah rincian item terbaca Rp ' . number_format($itemsSum, 0, ',', '.')
+                    . ', berbeda dengan total akhir Rp ' . number_format($amount, 0, ',', '.')
+                    . '. Pastikan angka diskon, pajak, atau total sudah sesuai nota asli.';
+            }
+        }
+
         if ($amount < 500) {
+            $forceConfidenceCap = 'low';
             $warnings[] = 'Nominal belum terbaca jelas (di bawah Rp 500). Silakan isi nominal yang benar sebelum konfirmasi.';
         }
         if ($type === 'pengeluaran' && $amount > $currentBalance) {
@@ -1018,9 +1080,13 @@ class ChatbotDocumentCrudService
                 'date' => $date,
                 'description' => $desc,
                 'merchant' => $merchant,
+                'items' => $items,
+                'items_sum' => $itemsSum,
                 'semester' => $activeSemester,
             ],
             'warnings' => $warnings,
+            'force_confidence_cap' => $forceConfidenceCap,
+            'server_math_consistent' => $serverMathConsistent,
         ];
     }
 
@@ -1350,8 +1416,11 @@ class ChatbotDocumentCrudService
         $skipCount = 0;
         $errorCount = 0;
 
+        $dominantNpmLen = $this->detectDominantClassNpmLength();
+        $rowWarningsFound = 0;
+
         foreach (array_slice($rawRows, 0, self::MAX_BATCH_ITEMS) as $idx => $row) {
-            $name = trim((string) ($row['name'] ?? ''));
+            $name = trim(preg_replace('/\s+/', ' ', (string) ($row['name'] ?? '')));
             $npm = preg_replace('/\s+/', '', trim((string) ($row['npm'] ?? '')));
             $rawRole = strtolower(trim((string) ($row['role'] ?? 'mahasiswa')));
             // Never permit privilege escalation to admin from untrusted uploaded files.
@@ -1366,9 +1435,9 @@ class ChatbotDocumentCrudService
                 $validatedRows[] = [
                     'index' => $idx,
                     'status' => 'error',
-                    'reason' => 'Nama atau NPM kosong',
-                    'name' => $name !== '' ? $name : '(Kosong)',
-                    'npm' => $npm !== '' ? $npm : '(Kosong)',
+                    'reason' => 'Nama atau NPM kosong (bisa dilengkapi langsung)',
+                    'name' => $name,
+                    'npm' => $npm,
                     'role' => $role,
                     'semester' => $semester,
                     'password' => '',
@@ -1424,6 +1493,20 @@ class ChatbotDocumentCrudService
                 continue;
             }
 
+            $rowHints = [];
+            if ($dominantNpmLen > 0 && ctype_digit($npm) && strlen($npm) !== $dominantNpmLen) {
+                $rowHints[] = 'Panjang NPM ' . strlen($npm) . ' digit (standar kelas ' . $dominantNpmLen . ' digit)';
+            }
+            if (!ctype_digit($npm) && preg_match('/\d/', $npm) && preg_match('/[OoIl]/', $npm)) {
+                $rowHints[] = 'NPM memuat huruf O/I/l di antara angka, periksa akurasi OCR';
+            }
+            if (preg_match('/\d/', $name) || preg_match('/\s[A-Za-z]$/', $name)) {
+                $rowHints[] = 'Periksa kelengkapan nama agar tidak terpotong';
+            }
+            if (!empty($rowHints)) {
+                $rowWarningsFound++;
+            }
+
             $seenBatchNpm[$npmLower] = true;
             $seenBatchName[$nameLower] = true;
             $readyCount++;
@@ -1431,13 +1514,22 @@ class ChatbotDocumentCrudService
             $validatedRows[] = [
                 'index' => $idx,
                 'status' => 'ready',
-                'reason' => 'Siap didaftarkan',
+                'reason' => !empty($rowHints) ? implode('; ', $rowHints) : 'Siap didaftarkan',
+                'has_warning' => !empty($rowHints),
                 'name' => ucwords(strtolower($name)),
                 'npm' => $npm,
                 'role' => $role,
                 'semester' => $semester,
                 'password' => strlen($password) >= 6 ? $password : '',
             ];
+        }
+
+        $batchWarnings = [];
+        if ($readyCount === 0) {
+            $batchWarnings[] = 'Tidak ada akun mahasiswa baru yang siap didaftarkan.';
+        }
+        if ($rowWarningsFound > 0) {
+            $batchWarnings[] = $rowWarningsFound . ' baris memiliki catatan verifikasi Nama/NPM. Anda dapat mengedit langsung di tabel sebelum menyimpan.';
         }
 
         return [
@@ -1453,7 +1545,8 @@ class ChatbotDocumentCrudService
                 'skip' => $skipCount,
                 'error' => $errorCount,
             ],
-            'warnings' => $readyCount === 0 ? ['Tidak ada akun mahasiswa baru yang siap didaftarkan.'] : [],
+            'warnings' => $batchWarnings,
+            'force_confidence_cap' => $rowWarningsFound > 0 ? 'medium' : null,
         ];
     }
 
@@ -1671,6 +1764,8 @@ class ChatbotDocumentCrudService
             'summary' => $draft['summary'],
             'source' => $draft['source'],
             'ai_model' => $draft['ai_model'],
+            'verification_passes' => (int) ($draft['verification_passes'] ?? 1),
+            'validation_checks' => is_array($draft['validation_checks'] ?? null) ? $draft['validation_checks'] : [],
             'original_name' => $draft['original_name'],
             'is_image' => $draft['is_image'],
             'preview_url' => $draft['is_image'] && !empty($draft['temp_path'])
@@ -1759,6 +1854,23 @@ class ChatbotDocumentCrudService
                 return (int) $w;
             })
             ->toArray();
+    }
+
+    private function detectDominantClassNpmLength(): int
+    {
+        $lengths = [];
+        foreach (User::whereNotNull('npm')->pluck('npm') as $npm) {
+            $clean = trim((string) $npm);
+            if (ctype_digit($clean) && strlen($clean) >= 5) {
+                $len = strlen($clean);
+                $lengths[$len] = ($lengths[$len] ?? 0) + 1;
+            }
+        }
+        if (empty($lengths)) {
+            return 0;
+        }
+        arsort($lengths);
+        return (int) array_key_first($lengths);
     }
 
     private function getSemesterBalance(string $semester): float

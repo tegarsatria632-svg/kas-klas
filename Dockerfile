@@ -2,7 +2,7 @@ FROM dunglas/frankenphp:1-php8.3-bookworm AS base
 
 RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
     && printf "error_reporting = E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED\ndisplay_errors = Off\nlog_errors = On\nexpose_php = Off\nupload_max_filesize = 8M\npost_max_size = 10M\nmemory_limit = 256M\n" > "$PHP_INI_DIR/conf.d/zz-laravel.ini" \
-    && install-php-extensions intl zip pdo_pgsql pgsql gd
+    && install-php-extensions intl zip pdo_pgsql pgsql gd exif
 
 WORKDIR /app
 

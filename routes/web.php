@@ -79,6 +79,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/users', [UserController::class, 'index'])->name('users.index');
         Route::post('/users', [UserController::class, 'store'])->name('users.store');
         Route::post('/users/set-active-semester', [UserController::class, 'setActiveSemester'])->name('users.setActiveSemester');
+        Route::patch('/users/{user}/identity', [UserController::class, 'updateIdentity'])->name('users.updateIdentity');
         Route::patch('/users/{user}/role', [UserController::class, 'updateRole'])->name('users.updateRole');
         Route::patch('/users/{user}/academic', [UserController::class, 'updateAcademic'])->name('users.updateAcademic');
         Route::patch('/users/{user}/reset-password', [UserController::class, 'resetPassword'])->name('users.resetPassword');

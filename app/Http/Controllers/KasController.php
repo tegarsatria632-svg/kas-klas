@@ -490,15 +490,16 @@ class KasController extends Controller
 
         $validated = $validator->validated();
 
+        $oldAmount = AcademicService::getDuesRatePerWeek();
         $amount = (int) $validated['amount_per_week'];
         AcademicService::setDuesRatePerWeek($amount);
 
         AuditLog::record(
             'atur_tarif_iuran',
-            "Memperbarui tarif iuran kas mingguan menjadi Rp " . number_format($amount, 0, ',', '.') . " / minggu",
+            "Memperbarui tarif iuran kas mingguan dari Rp " . number_format($oldAmount, 0, ',', '.') . " menjadi Rp " . number_format($amount, 0, ',', '.') . " / minggu",
             auth()->user(),
             'web_form',
-            ['amount' => $amount]
+            ['old_amount' => $oldAmount, 'amount' => $amount]
         );
 
         return back()->with('success', 'Besaran tarif iuran kas mingguan berhasil diperbarui menjadi Rp ' . number_format($amount, 0, ',', '.') . ' / minggu.');

@@ -357,6 +357,7 @@ class ChatbotDocumentController extends Controller
                 'month',
                 'year',
                 'selected_indices',
+                'edited_rows',
             ]);
 
             $result = $this->crudService->confirmDraft($draftId, $user, $overrides);
@@ -433,6 +434,7 @@ class ChatbotDocumentController extends Controller
             'today' => date('Y-m-d'),
             'dues_rate' => AcademicService::getDuesRatePerWeek(),
             'active_semester' => AcademicService::getActiveSemester(),
+            'expected_npm_hint' => $this->buildExpectedNpmHint(),
         ];
 
         if ($userRole === 'bendahara') {
@@ -446,5 +448,30 @@ class ChatbotDocumentController extends Controller
         }
 
         return $context;
+    }
+
+    private function buildExpectedNpmHint(): string
+    {
+        $npms = User::whereNotNull('npm')->pluck('npm')->toArray();
+        $lengths = [];
+        $prefixes = [];
+        foreach ($npms as $npm) {
+            $clean = trim((string) $npm);
+            if (preg_match('/^\d{5,20}$/', $clean)) {
+                $len = strlen($clean);
+                $lengths[$len] = ($lengths[$len] ?? 0) + 1;
+                $pref = substr($clean, 0, 4);
+                $prefixes[$pref] = ($prefixes[$pref] ?? 0) + 1;
+            }
+        }
+        if (empty($lengths)) {
+            return '';
+        }
+        arsort($lengths);
+        $dominantLen = (int) array_key_first($lengths);
+        arsort($prefixes);
+        $dominantPrefix = (string) array_key_first($prefixes);
+
+        return "{$dominantLen} digit angka (umumnya diawali {$dominantPrefix})";
     }
 }

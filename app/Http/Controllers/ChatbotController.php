@@ -634,20 +634,14 @@ class ChatbotController extends Controller
             ];
         }
 
-        // Deteksi Permintaan Lihat Backup / Transaksi Kas Terhapus (KHUSUS BENDAHARA SAJA)
-        $isListDeletedRequest = (
-            preg_match('/(?:transaksi|kas|catatan|data|riwayat)\s*(?:kas\s*)?(?:yang\s+)?(?:sudah\s+|pernah\s+)?(?:dihapus|terhapus)/i', $msg) ||
-            preg_match('/(?:daftar|lihat|tampilkan|cek)\s+(?:backup|sampah|trash|riwayat\s+hapus|transaksi\s+(?:ter)?hapus)/i', $msg) ||
-            preg_match('/\bbackup\s*(?:kas|transaksi)\b/i', $msg)
+        // Deteksi Permintaan Lihat Backup / Transaksi Kas Terhapus (Bendahara dapat lihat daftar + ID pulihkan; role lain tetap bisa membaca log penghapusan secara transparan lewat konteks real-time)
+        $isExplicitBackupCmd = (
+            preg_match('/(?:daftar|lihat|tampilkan|cek)\s+(?:backup|sampah|trash|transaksi\s+(?:ter)?hapus)/i', $msg) ||
+            preg_match('/\bbackup\s*(?:kas|transaksi|terhapus)\b/i', $msg) ||
+            preg_match('/(?:transaksi|kas)\s*(?:yang\s+)?(?:sudah\s+|pernah\s+)?(?:dihapus|terhapus)/i', $msg)
         ) && !preg_match('/^(?:tolong\s+|coba\s+)?(?:pulihkan|pulih|restore|kembalikan)\b/i', $msg);
 
-        if ($isListDeletedRequest) {
-            if ($user->role !== 'bendahara') {
-                return [
-                    'reply' => "❌ **Akses Ditolak**: Anda login sebagai **{$userRoleLabel}**. Melihat daftar backup dan memulihkan transaksi kas terhapus **hanya berhak dilakukan oleh Bendahara Kelas** ({$bendaharaName}).",
-                    'is_confirmation' => false,
-                ];
-            }
+        if ($isExplicitBackupCmd && $user->role === 'bendahara') {
             return [
                 'reply' => $this->listDeletedTransactions($user),
                 'is_confirmation' => false,
@@ -663,9 +657,14 @@ class ChatbotController extends Controller
                 . "• **Fungsi AI**: Saya (AI) dapat melihat, menganalisis, dan merangkum seluruh data arsip kas (per bulan, per semester, per tahun, maupun sepanjang waktu) untuk menjawab pertanyaan Anda!";
         }
 
-        // Teruskan langsung ke AI jika input murni pertanyaan/informasi
+        // Teruskan langsung ke AI jika input murni pertanyaan/informasi atau pertanyaan log aktivitas/perubahan CRUD
         $trimmedMsg = rtrim($msg);
-        $isPureQuestion = preg_match('/^(?:siapa|berapa|kapan|kenapa|mengapa|apakah|adakah|gimana|bagaimana|tolong\s+jelaskan|jelaskan|apa\s+itu|tampilkan|lihat|ada\s+apa|apa\s+saja|fitur|menu|panduan|info|informasi|cara)\b/i', $msg) ||
+        $isAuditOrHistoryQuestion = (bool) (
+            preg_match('/\b(?:jejak\s*audit|audit\s*log|log\s*aktivi?tas|log\s*aktifitas|riwayat\s*(?:aktivi?tas|perubahan|hapus|penghapusan|crud)|aktivitas\s*crud|log\s*(?:perubahan|penghapusan|crud))\b/i', $msg) ||
+            preg_match('/\b(?:siapa\s+yang|apa\s+saja\s+yang|data\s+apa|transaksi\s+apa|akun\s+apa|perubahan\s+apa|habis\s+(?:hapus|edit|ubah)|baru\s+saja\s+(?:di)?(?:hapus|edit|ubah|tambah))\b/i', $msg)
+        );
+        $isPureQuestion = $isAuditOrHistoryQuestion ||
+                          preg_match('/^(?:siapa|berapa|kapan|kenapa|mengapa|apakah|adakah|gimana|bagaimana|tolong\s+jelaskan|jelaskan|apa\s+itu|tampilkan|lihat|cek|ada\s+apa|apa\s+saja|fitur|menu|panduan|info|informasi|cara)\b/i', $msg) ||
                           ($trimmedMsg !== '' && substr($trimmedMsg, -1) === '?' && !preg_match('/^(?:catat|input|tambah|hapus|edit|ubah|batalkan|atur|daftarkan|bayar|lunaskan|reset|setel|pulihkan)\b/i', $msg));
 
         if ($isPureQuestion) {
@@ -3508,10 +3507,13 @@ PROMPT;
             $rosterSummary .= "- {$u->name} | NPM: {$u->npm} | Role: {$uRoleLabel} | Status Akademik: {$uStatus} | Semester: {$u->semester} (TA: {$u->tahun_ajaran})\n";
         }
 
+        // 6. LOG AKTIVITAS CRUD & DATA TERHAPUS REAL-TIME (AUDIT TRAIL LANGSUNG DARI DATABASE)
+        $realTimeAuditContext = $this->buildRealTimeAuditContext($user);
+
         $userRoleLabel = $this->getRoleLabel($user->role ?? 'mahasiswa');
 
         $systemPrompt = <<<PROMPT
-Kamu adalah **Asisten Cerdas Terpadu Kelas Informatika UPS Tegal** yang terintegrasi penuh secara real-time dengan SELURUH data sistem web kelas (Buku Kas, Arsip & Rekapitulasi Kas, serta Direktori Mahasiswa & Status Akademik).
+Kamu adalah **Asisten Cerdas Terpadu Kelas Informatika UPS Tegal** yang terintegrasi penuh secara real-time dengan SELURUH data sistem web kelas (Buku Kas, Arsip & Rekapitulasi Kas, Direktori Mahasiswa & Status Akademik, serta Log Aktivitas & Perubahan CRUD Real-Time).
 User yang sedang berbicara denganmu: **{$user->name}** (NPM: {$user->npm}, Peran: **{$userRoleLabel}**).
 
 ## INTEGRITAS & CAKUPAN DATA SISTEM (MUTLAK SINKRON DENGAN WEB):
@@ -3520,6 +3522,7 @@ Kamu memiliki akses PENUH ke SELURUH data di web ini secara real-time:
 2. Data Struktur Pengurus Kelas (Super Admin: {$adminName}, Ketua Kelas: {$ketuaName}, Bendahara: {$bendaharaName}).
 3. Data Keuangan & Buku Kas (Saldo aktif Rp {$this->formatRp($saldoSemester)}, tarif Rp {$this->formatRp($duesRate)}/mgg, riwayat transaksi, dan rekap tunggakan).
 4. Data Arsip & Rekapitulasi Kas (Multi-periode bulanan, semesteran 1 s/d 8, tahunan, dan all-time).
+5. Data Log Aktivitas & Riwayat Perubahan CRUD Real-Time (semua aktivitas tambah, edit beserta rincian sebelum/sesudah, hapus, batal iuran, pemulihan backup, serta daftar transaksi kas yang sedang terhapus).
 
 **LARANGAN KERAS BERDALIH TIDAK MEMILIKI DATA**:
 - DILARANG KERAS menolak atau mengatakan "tidak memiliki data mengenai status akademik mahasiswa", "hanya dapat memberikan informasi terkait kas", atau dalih sejenisnya!
@@ -3569,7 +3572,7 @@ Kamu memahami tata letak fisik dan letak persis seluruh tombol pada antarmuka we
 6. Halaman Kelola Akun & Semester (Menu ke-4 Sidebar - Khusus Super Admin & Ketua Kelas):
    • Toolbar Kanan Atas: Tombol 'Tambah Akun Baru'.
    • Panel Sinkronisasi Semester Aktif Kelas (Semester 1 s/d 8) dan kenaikan semester massal.
-   • Daftar Akun Pengguna: Ubah role, reset sandi, dan hapus akun.
+   • Daftar Akun Pengguna: Edit Nama/NPM, ubah role, pembaruan akademik, reset sandi, dan hapus akun.
 7. Widget AI Chatbot:
    • Tombol mengambang (floating) di sudut kanan bawah layar pada semua halaman, dan jendela chat dapat digeser (draggable) posisinya di layar.
 
@@ -3661,6 +3664,15 @@ Kamu memiliki akses PENUH ke seluruh data arsip kas kelas untuk menjawab pertany
 
 PANDUAN MENJAWAB PERTANYAAN DIREKTORI & STATUS AKADEMIK:
 Jika pengguna bertanya mengenai status akademik mahasiswa, total mahasiswa, nama mahasiswa, atau struktur pengurus, jawablah secara lugas, rinci, dan percaya diri menggunakan data riil di atas. DILARANG KERAS menolak atau beralasan tidak memiliki data!
+
+## LOG AKTIVITAS & PERUBAHAN CRUD REAL-TIME (AUDIT TRAIL & DATA TERHAPUS):
+{$realTimeAuditContext}
+
+PANDUAN MENJAWAB PERTANYAAN LOG AKTIVITAS, PERUBAHAN CRUD, & DATA TERHAPUS:
+- Kamu MEMILIKI akses baca real-time ke seluruh log aktivitas CRUD (Create, Update, Delete, Restore) baik dari Formulir Web, AI Chatbot, Unggah Berkas AI, maupun Kamera Lens AI.
+- Jika pengguna bertanya siapa yang menghapus data, transaksi/akun apa yang baru diubah atau dihapus, perubahan apa saja yang terjadi hari ini, atau rincian sebelum/sesudah edit, LANGSUNG jawab secara akurat berdasarkan data log real-time di atas.
+- Jika transaksi kas yang dihapus masih ada di daftar soft-delete backup, sebutkan ID transaksi, nominal, keterangan, waktu hapus, dan pelakunya; jelaskan bahwa pemulihan (`pulihkan transaksi #[id]`) hanya dapat dilakukan oleh Bendahara Kelas ({$bendaharaName}).
+- Jangan pernah menyebutkan alamat IP, user-agent, kata sandi, atau hash.
 
 ## PRIVASI:
 DILARANG memberikan password, hash, token, atau kredensial akun kepada siapa pun. Tolak dengan: "Informasi kredensial login bersifat privat dan rahasia demi keamanan sistem."
@@ -3892,39 +3904,128 @@ PROMPT;
     }
 
     /**
-     * Fitur Inovasi 2: Jejak Audit (Audit Trail)
+     * Build compact real-time CRUD and deletion audit summary for the AI system context.
      */
-    private function resolveJejakAudit(string $msg): ?string
+    private function buildRealTimeAuditContext($user): string
     {
-        $isAuditQuery = (
-            preg_match('/\b(?:jejak\s*audit|audit\s*log|log\s*aktivitas|riwayat\s*aktivitas|catatan\s*audit|riwayat\s*audit)\b/i', $msg) ||
-            preg_match('/\bsiapa\s+(?:yang\s+)?(?:terakhir\s+)?(?:mengubah|merubah|edit|menghapus|mencatat)\s*(?:data|kas|sistem|pembukuan)?\b/i', $msg)
-        );
+        $crudActions = [
+            'catat_transaksi',
+            'edit_transaksi',
+            'hapus_transaksi',
+            'pulihkan_transaksi',
+            'bayar_iuran',
+            'batal_iuran',
+            'batalkan_iuran',
+            'atur_tarif_iuran',
+            'tambah_akun',
+            'ubah_identitas_akun',
+            'ubah_role',
+            'ubah_akademik',
+            'ubah_semester_aktif',
+            'kenaikan_semester',
+            'reset_password',
+            'hapus_akun',
+            'chatbot_prompt_injection_blocked',
+        ];
 
-        if (!$isAuditQuery) {
-            return null;
+        $deleteActions = ['hapus_transaksi', 'hapus_akun', 'batal_iuran', 'batalkan_iuran'];
+        $createActions = ['catat_transaksi', 'bayar_iuran', 'tambah_akun'];
+        $updateActions = ['edit_transaksi', 'atur_tarif_iuran', 'ubah_identitas_akun', 'ubah_role', 'ubah_akademik', 'ubah_semester_aktif', 'kenaikan_semester', 'reset_password'];
+
+        $todayStart = Carbon::today();
+        $todayLogs = AuditLog::whereIn('action', $crudActions)
+            ->where('created_at', '>=', $todayStart)
+            ->get(['action']);
+
+        $todayTotal = $todayLogs->count();
+        $todayCreate = $todayLogs->whereIn('action', $createActions)->count();
+        $todayUpdate = $todayLogs->whereIn('action', $updateActions)->count();
+        $todayDelete = $todayLogs->whereIn('action', $deleteActions)->count();
+        $todayRestore = $todayLogs->where('action', 'pulihkan_transaksi')->count();
+
+        $recentLogs = AuditLog::with('user')
+            ->whereIn('action', $crudActions)
+            ->latest('id')
+            ->take(25)
+            ->get();
+
+        $recentDeletions = AuditLog::with('user')
+            ->whereIn('action', $deleteActions)
+            ->latest('id')
+            ->take(10)
+            ->get();
+
+        $trashedTx = KasTransaction::onlyTrashed()
+            ->with('user')
+            ->latest('deleted_at')
+            ->take(10)
+            ->get();
+
+        $out = "1. Ringkasan Aktivitas CRUD Hari Ini (" . Carbon::today()->format('d/m/Y') . "): "
+            . "Total {$todayTotal} perubahan (Tambah: {$todayCreate}, Ubah: {$todayUpdate}, Hapus/Batal: {$todayDelete}, Pulihkan: {$todayRestore}).\n";
+
+        $out .= "2. 25 Log Aktivitas & Perubahan CRUD Terbaru (Urutan Terbaru ke Terlama):\n";
+        if ($recentLogs->isEmpty()) {
+            $out .= "  - Belum ada catatan aktivitas CRUD di database.\n";
+        } else {
+            foreach ($recentLogs as $log) {
+                $out .= $this->formatSingleAuditLogLine($log);
+            }
         }
 
-        $logs = AuditLog::with('user')->latest()->take(6)->get();
-
-        if ($logs->isEmpty()) {
-            return "🔍 **Jejak Audit Sistem Keuangan Kelas (Audit Trail)**:\n\n"
-                . "🛡️ **Status Sistem Audit: AKTIF**\n"
-                . "Belum ada catatan aktivitas baru yang tersimpan dalam log audit. Setiap mutasi kas, pembayaran iuran, pembaruan status, maupun penggantian hak akses peran akan otomatis dicatat secara permanen dan real-time demi menjaga integritas pembukuan kelas.";
+        $out .= "3. 10 Riwayat Penghapusan & Pembatalan Terbaru:\n";
+        if ($recentDeletions->isEmpty()) {
+            $out .= "  - Belum ada catatan penghapusan atau pembatalan data.\n";
+        } else {
+            foreach ($recentDeletions as $delLog) {
+                $out .= $this->formatSingleAuditLogLine($delLog);
+            }
         }
 
-        $reply = "🔍 **Jejak Audit Aktivitas & Mutasi Sistem Keuangan Kas Kelas**:\n\n"
-            . "Sistem mencatat setiap perubahan data secara real-time dan permanen untuk menjamin transparansi serta akuntabilitas bersama:\n\n";
+        $out .= "4. Daftar Transaksi Kas Saat Ini Berstatus Terhapus (Soft-Delete Backup, Maks 10 Terbaru):\n";
+        if ($trashedTx->isEmpty()) {
+            $out .= "  - Tidak ada transaksi kas yang sedang berada di daftar terhapus.\n";
+        } else {
+            foreach ($trashedTx as $tx) {
+                $tglTx = $tx->date ? Carbon::parse($tx->date)->format('d/m/Y') : '-';
+                $deletedAt = $tx->deleted_at ? Carbon::parse($tx->deleted_at)->format('d/m/Y H:i') : '-';
+                $pihak = $tx->user ? $tx->user->name : 'Kas Umum';
+                $out .= "  - Transaksi #{$tx->id} | {$tx->type} Rp " . $this->formatRp($tx->amount)
+                    . " | Tgl: {$tglTx} | {$tx->semester} | Ket: {$tx->description} | Pihak: {$pihak} | Dihapus: {$deletedAt} WIB\n";
+            }
+        }
 
-        $actionLabels = [
+        return $out;
+    }
+
+    private function formatSingleAuditLogLine(AuditLog $log): string
+    {
+        $timeStr = $log->created_at ? $log->created_at->format('d/m/Y H:i') : '-';
+        $actorName = $log->user_name ?: ($log->user ? $log->user->name : 'Sistem');
+        $roleLabel = $this->getRoleLabel($log->user_role ?: ($log->user ? $log->user->role : 'system'));
+        $npmPart = $log->user_npm ? " ({$log->user_npm})" : '';
+        $actionLabels = $this->getAuditActionLabels();
+        $actionStr = $actionLabels[$log->action] ?? ucwords(str_replace('_', ' ', (string) $log->action));
+        $sourceStr = $this->getAuditSourceLabel((string) $log->source);
+        $diffText = $this->formatAuditDetailsForAi($log);
+        $diffSuffix = $diffText !== '' ? " | Rincian: {$diffText}" : '';
+
+        return "  - [{$timeStr} WIB] {$actorName}{$npmPart} ({$roleLabel}) | {$actionStr} via {$sourceStr}: {$log->description}{$diffSuffix}\n";
+    }
+
+    private function getAuditActionLabels(): array
+    {
+        return [
             'catat_transaksi' => 'Pencatatan Transaksi',
             'edit_transaksi' => 'Perubahan Transaksi',
             'hapus_transaksi' => 'Penghapusan Transaksi',
             'pulihkan_transaksi' => 'Pemulihan Transaksi Kas (Backup)',
             'bayar_iuran' => 'Pembayaran Iuran Kas',
             'batal_iuran' => 'Pembatalan Iuran Kas',
+            'batalkan_iuran' => 'Pembatalan Iuran Kas',
             'atur_tarif_iuran' => 'Penyesuaian Tarif Kas',
             'tambah_akun' => 'Pendaftaran Akun Baru',
+            'ubah_identitas_akun' => 'Perubahan Nama/NPM Akun',
             'ubah_role' => 'Perubahan Hak Akses Role',
             'ubah_akademik' => 'Pembaruan Data Akademik',
             'ubah_semester_aktif' => 'Pergantian Semester Aktif',
@@ -3934,7 +4035,121 @@ PROMPT;
             'ekspor_excel' => 'Ekspor Laporan Kas Excel',
             'minta_rekap_excel' => 'Permintaan Rekap Excel AI',
             'ekspor_mahasiswa_excel' => 'Ekspor Direktori Mahasiswa',
+            'chatbot_prompt_injection_blocked' => 'Blokir Indikasi Prompt Injection',
         ];
+    }
+
+    private function getAuditSourceLabel(string $source): string
+    {
+        switch ($source) {
+            case 'chatbot':
+                return 'AI Chatbot';
+            case 'chatbot_file':
+                return 'Unggah Berkas AI';
+            case 'chatbot_lens':
+                return 'Kamera Lens AI';
+            case 'system':
+                return 'Sistem';
+            default:
+                return 'Formulir Web';
+        }
+    }
+
+    /**
+     * Extract safe before/after change summaries from AuditLog details without exposing credentials or IPs.
+     */
+    private function formatAuditDetailsForAi(AuditLog $log): string
+    {
+        $details = is_array($log->details) ? $log->details : [];
+        if (empty($details)) {
+            return '';
+        }
+
+        $parts = [];
+
+        if (!empty($details['before']) && is_array($details['before']) && !empty($details['after']) && is_array($details['after'])) {
+            $b = $details['before'];
+            $a = $details['after'];
+            if (isset($b['amount'], $a['amount']) && (float) $b['amount'] !== (float) $a['amount']) {
+                $parts[] = 'Nominal Rp ' . $this->formatRp($b['amount']) . ' -> Rp ' . $this->formatRp($a['amount']);
+            }
+            if (isset($b['description'], $a['description']) && (string) $b['description'] !== (string) $a['description']) {
+                $parts[] = 'Ket "' . $b['description'] . '" -> "' . $a['description'] . '"';
+            }
+            if (isset($b['date'], $a['date']) && (string) $b['date'] !== (string) $a['date']) {
+                $parts[] = 'Tanggal ' . $b['date'] . ' -> ' . $a['date'];
+            }
+        } elseif (!empty($details['before']) && is_array($details['before'])) {
+            $b = $details['before'];
+            if (isset($b['id'], $b['amount'])) {
+                $parts[] = 'Data dihapus: #' . $b['id'] . ' ' . ($b['type'] ?? '') . ' Rp ' . $this->formatRp($b['amount'])
+                    . (isset($b['date']) ? ' (' . $b['date'] . ')' : '')
+                    . (isset($b['description']) ? ' - ' . $b['description'] : '');
+            } elseif (isset($b['student_name'], $b['week_number'])) {
+                $parts[] = 'Iuran dibatalkan: ' . $b['student_name'] . ' Mg ' . $b['week_number']
+                    . (isset($b['month'], $b['year']) ? ' (' . $b['month'] . '/' . $b['year'] . ')' : '');
+            }
+        }
+
+        if (isset($details['old_name'], $details['new_name']) && $details['old_name'] !== $details['new_name']) {
+            $parts[] = 'Nama "' . $details['old_name'] . '" -> "' . $details['new_name'] . '"';
+        }
+        if (isset($details['old_npm'], $details['new_npm']) && $details['old_npm'] !== $details['new_npm']) {
+            $parts[] = 'NPM ' . $details['old_npm'] . ' -> ' . $details['new_npm'];
+        }
+        if (isset($details['old_role'], $details['new_role']) && $details['old_role'] !== $details['new_role']) {
+            $parts[] = 'Role ' . $details['old_role'] . ' -> ' . $details['new_role'];
+        }
+        if (isset($details['old_semester'], $details['semester']) && $details['old_semester'] !== $details['semester']) {
+            $parts[] = 'Semester ' . $details['old_semester'] . ' -> ' . $details['semester'];
+        }
+        if (isset($details['old_status_akademik'], $details['status_akademik']) && $details['old_status_akademik'] !== $details['status_akademik']) {
+            $parts[] = 'Status ' . $details['old_status_akademik'] . ' -> ' . $details['status_akademik'];
+        }
+        if (isset($details['old_amount'], $details['amount']) && (float) $details['old_amount'] !== (float) $details['amount']) {
+            $parts[] = 'Tarif Rp ' . $this->formatRp($details['old_amount']) . ' -> Rp ' . $this->formatRp($details['amount']);
+        }
+        if (!empty($details['count']) && (int) $details['count'] > 1) {
+            $parts[] = 'Jumlah data: ' . (int) $details['count'];
+        }
+        if (!empty($details['original_name'])) {
+            $parts[] = 'Berkas: ' . $details['original_name'];
+        }
+
+        return implode('; ', $parts);
+    }
+
+    /**
+     * Fitur Inovasi 2: Jejak Audit (Audit Trail Real-Time)
+     */
+    private function resolveJejakAudit(string $msg): ?string
+    {
+        $isDirectAuditList = (
+            preg_match('/^(?:tampilkan|lihat|cek|daftar|buka)?\s*(?:jejak\s*audit|audit\s*log|log\s*aktivi?tas|log\s*aktifitas|riwayat\s*aktivi?tas|catatan\s*audit|riwayat\s*audit)\b/i', trim($msg)) ||
+            preg_match('/\b(?:jejak\s*audit|audit\s*log)\b/i', $msg)
+        );
+
+        // Let analytical/targeted questions (e.g., "siapa yang hapus X", "perubahan apa hari ini") be answered flexibly by AI using real-time audit context.
+        if (!$isDirectAuditList) {
+            return null;
+        }
+
+        $logs = AuditLog::with('user')
+            ->whereNotIn('action', ['login', 'logout', 'minta_rekap_excel', 'chatbot_toxic_warning', 'chatbot_akses_ditolak'])
+            ->latest('id')
+            ->take(12)
+            ->get();
+
+        if ($logs->isEmpty()) {
+            return "**Jejak Audit Aktivitas & Perubahan Sistem (Real-Time)**:\n\n"
+                . "Status Audit: **Aktif**\n"
+                . "Belum ada catatan perubahan CRUD yang tersimpan. Setiap penambahan, perubahan, penghapusan, maupun pemulihan data akan langsung tercatat secara real-time.";
+        }
+
+        $trashedCount = KasTransaction::onlyTrashed()->count();
+        $actionLabels = $this->getAuditActionLabels();
+
+        $reply = "**Jejak Audit Aktivitas & Perubahan CRUD Real-Time (12 Terbaru)**:\n\n";
 
         $no = 1;
         foreach ($logs as $log) {
@@ -3942,18 +4157,24 @@ PROMPT;
             $actorName = $log->user_name ?: ($log->user ? $log->user->name : 'Sistem');
             $roleLabel = $this->getRoleLabel($log->user_role ?: ($log->user ? $log->user->role : 'system'));
             $npmStr = $log->user_npm ? " | NPM: {$log->user_npm}" : "";
-            $actionStr = $actionLabels[$log->action] ?? ucwords(str_replace('_', ' ', $log->action));
-            $channelStr = $log->source === 'chatbot' ? '🤖 AI Chatbot' : '💻 Formulir Web';
+            $actionStr = $actionLabels[$log->action] ?? ucwords(str_replace('_', ' ', (string) $log->action));
+            $channelStr = $this->getAuditSourceLabel((string) $log->source);
+            $diffStr = $this->formatAuditDetailsForAi($log);
 
-            $reply .= "{$no}. ⏱️ **{$timeStr} WIB** — **{$actorName}** ({$roleLabel}{$npmStr})\n"
-                    . "   • Aksi: **{$actionStr}** ({$channelStr})\n"
-                    . "   • Keterangan: {$log->description}\n";
+            $reply .= "{$no}. **{$timeStr} WIB** | **{$actorName}** ({$roleLabel}{$npmStr})\n"
+                . "   • Aksi: **{$actionStr}** ({$channelStr})\n"
+                . "   • Keterangan: {$log->description}\n";
+            if ($diffStr !== '') {
+                $reply .= "   • Rincian Perubahan: {$diffStr}\n";
+            }
             $no++;
         }
 
-        $reply .= "\n🛡️ **Ketentuan Integritas & Keamanan**:\n"
-            . "• Setiap mutasi keuangan dan wewenang pengguna diverifikasi secara atomik.\n"
-            . "• Jejak audit tersimpan permanen di database server dan bersifat *immutable* (tidak dapat dimanipulasi) guna menjaga kepercayaan seluruh mahasiswa.";
+        if ($trashedCount > 0) {
+            $reply .= "\n• Catatan Backup: Saat ini terdapat **{$trashedCount} transaksi kas terhapus** (soft-delete) yang tersimpan di arsip backup.";
+        }
+
+        $reply .= "\n\nAnda juga dapat menanyakan detail spesifik (misalnya: *apa saja yang baru dihapus hari ini?* atau *siapa yang terakhir mengedit data?*) untuk dianalisis langsung oleh AI.";
 
         return $reply;
     }

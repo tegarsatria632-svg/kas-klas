@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class UserController extends Controller
@@ -109,6 +110,84 @@ class UserController extends Controller
         return redirect()->route('admin.users.index')->with('success', 'Akun mahasiswa/pengurus S1 Informatika berhasil didaftarkan.');
     }
 
+    public function updateIdentity(Request $request, User $user)
+    {
+        $validator = Validator::make($request->all(), [
+            'edit_name' => ['required', 'string', 'max:100'],
+            'edit_npm' => [
+                'required',
+                'string',
+                'min:3',
+                'max:30',
+                'regex:/^\S+$/',
+                Rule::unique('users', 'npm')->ignore($user->id),
+            ],
+        ], [
+            'edit_name.required' => 'Nama lengkap wajib diisi.',
+            'edit_name.max' => 'Nama lengkap maksimal 100 karakter.',
+            'edit_npm.required' => 'Nomor Pokok Mahasiswa (NPM) wajib diisi.',
+            'edit_npm.min' => 'NPM minimal 3 karakter.',
+            'edit_npm.max' => 'NPM maksimal 30 karakter.',
+            'edit_npm.regex' => 'NPM tidak boleh mengandung spasi.',
+            'edit_npm.unique' => 'NPM ini sudah digunakan oleh akun lain dalam sistem.',
+        ]);
+
+        if ($validator->fails()) {
+            return back()
+                ->withErrors($validator)
+                ->withInput()
+                ->with('error_modal', 'edit_identity')
+                ->with('error_edit_user_id', $user->id);
+        }
+
+        $nameTrimmed = trim((string) $request->input('edit_name'));
+        $npmTrimmed = trim((string) $request->input('edit_npm'));
+
+        $existingByName = User::where('id', '!=', $user->id)
+            ->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($nameTrimmed)])
+            ->first();
+
+        if ($existingByName) {
+            return back()
+                ->withInput()
+                ->withErrors([
+                    'edit_name' => "Nama '{$existingByName->name}' sudah terdaftar pada akun lain (NPM: {$existingByName->npm}). Gunakan pembeda agar tidak terjadi akun ganda.",
+                ])
+                ->with('error_modal', 'edit_identity')
+                ->with('error_edit_user_id', $user->id);
+        }
+
+        $oldName = $user->name;
+        $oldNpm = $user->npm;
+
+        if ($oldName === $nameTrimmed && $oldNpm === $npmTrimmed) {
+            return redirect()->route('admin.users.index')->with('success', 'Tidak ada perubahan pada nama atau NPM akun.');
+        }
+
+        $user->update([
+            'name' => $nameTrimmed,
+            'npm' => $npmTrimmed,
+            'email' => $npmTrimmed . '@mail.upstegal.ac.id',
+        ]);
+
+        AuditLog::record(
+            'ubah_identitas_akun',
+            "Memperbarui identitas akun dari {$oldName} (NPM: {$oldNpm}) menjadi {$nameTrimmed} (NPM: {$npmTrimmed})",
+            auth()->user(),
+            'web_form',
+            [
+                'user_id' => $user->id,
+                'old_name' => $oldName,
+                'new_name' => $nameTrimmed,
+                'old_npm' => $oldNpm,
+                'new_npm' => $npmTrimmed,
+            ]
+        );
+
+        return redirect()->route('admin.users.index')
+            ->with('success', "Identitas akun berhasil diperbarui menjadi '{$nameTrimmed}' (NPM: {$npmTrimmed}).");
+    }
+
     public function updateRole(Request $request, User $user)
     {
         $validator = Validator::make($request->all(), [
@@ -154,15 +233,29 @@ class UserController extends Controller
             return back()->withErrors($validator)->with('error_modal', 'academic');
         }
 
+        $oldSemester = $user->semester;
+        $oldStatus = $user->status_akademik;
+        $oldTahunAjaran = $user->tahun_ajaran;
+
         $validated = $validator->validated();
         $user->update($validated);
 
         AuditLog::record(
             'ubah_akademik',
-            "Memperbarui data akademik {$user->name} (NPM: {$user->npm}) menjadi {$validated['semester']} ({$validated['status_akademik']})",
+            "Memperbarui data akademik {$user->name} (NPM: {$user->npm}) dari {$oldSemester} ({$oldStatus}) menjadi {$validated['semester']} ({$validated['status_akademik']})",
             auth()->user(),
             'web_form',
-            ['user_id' => $user->id, 'semester' => $validated['semester'], 'status_akademik' => $validated['status_akademik']]
+            [
+                'user_id' => $user->id,
+                'name' => $user->name,
+                'npm' => $user->npm,
+                'old_semester' => $oldSemester,
+                'semester' => $validated['semester'],
+                'old_status_akademik' => $oldStatus,
+                'status_akademik' => $validated['status_akademik'],
+                'old_tahun_ajaran' => $oldTahunAjaran,
+                'tahun_ajaran' => $validated['tahun_ajaran'] ?? $oldTahunAjaran,
+            ]
         );
 
         return redirect()->route('admin.users.index')->with('success', "Data akademik '{$user->name}' berhasil diperbarui ({$validated['semester']} - {$validated['status_akademik']}).");
@@ -353,21 +446,31 @@ class UserController extends Controller
             return back()->withErrors(['error' => 'Anda tidak dapat menghapus akun Anda sendiri.']);
         }
 
+        $deletedId = $user->id;
         $deletedName = $user->name;
         $deletedNpm = $user->npm;
         $deletedRole = $user->role;
+        $deletedSemester = $user->semester;
+        $deletedStatus = $user->status_akademik;
 
         $user->delete();
 
         AuditLog::record(
             'hapus_akun',
-            "Menghapus akun {$deletedName} (NPM: {$deletedNpm}, Role: {$deletedRole}) dari sistem",
+            "Menghapus akun {$deletedName} (NPM: {$deletedNpm}, Role: {$deletedRole}, {$deletedSemester}) dari sistem",
             auth()->user(),
             'web_form',
-            ['npm' => $deletedNpm, 'role' => $deletedRole]
+            [
+                'deleted_user_id' => $deletedId,
+                'name' => $deletedName,
+                'npm' => $deletedNpm,
+                'role' => $deletedRole,
+                'semester' => $deletedSemester,
+                'status_akademik' => $deletedStatus,
+            ]
         );
 
-        return redirect()->route('admin.users.index')->with('success', "Akun '{$user->name}' berhasil dihapus dari sistem.");
+        return redirect()->route('admin.users.index')->with('success', "Akun '{$deletedName}' berhasil dihapus dari sistem.");
     }
 
     public function exportExcel()

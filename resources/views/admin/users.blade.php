@@ -10,7 +10,7 @@
             <div class="flex items-center gap-2">
                 <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider">FTIK UPS Tegal</span>
                 <span class="text-slate-300">&bull;</span>
-                <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Super Admin</span>
+                <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider">{{ auth()->user()->role === 'admin' ? 'Super Admin' : 'Ketua Kelas' }}</span>
             </div>
             <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight mt-1">
                 Kelola Pengguna &amp; Semester Kelas
@@ -92,7 +92,7 @@
     <section class="space-y-3">
         <div>
             <h3 class="text-xs font-bold text-slate-900 uppercase tracking-wider">Daftar Akun Pengguna</h3>
-            <p class="text-[11px] text-slate-500 mt-0.5">Kelola peran, reset password, dan status akademik akun</p>
+            <p class="text-[11px] text-slate-500 mt-0.5">Kelola nama, NPM, peran, reset password, dan status akademik akun</p>
         </div>
 
         <!-- Tampilan Daftar Ringkas Mobile -->
@@ -123,20 +123,27 @@
                 </div>
 
                 <!-- Tombol Tindakan Mobile (Flat Inline Links) -->
-                <div class="flex items-center gap-4 pt-1 text-xs">
+                <div class="flex flex-wrap items-center gap-3 pt-1 text-xs">
+                    <button type="button" onclick="openEditIdentityModal({{ json_encode(['id' => $u->id, 'name' => $u->name, 'npm' => $u->npm]) }})"
+                            style="min-height:44px;"
+                            class="inline-flex items-center text-blue-700 hover:text-blue-900 hover:underline font-semibold py-1">
+                        Edit Nama/NPM
+                    </button>
                     <button type="button" onclick="openAcademicModal({{ json_encode($u) }})" 
-                            class="text-slate-700 hover:text-slate-900 hover:underline font-semibold py-1">
+                            style="min-height:44px;"
+                            class="inline-flex items-center text-slate-700 hover:text-slate-900 hover:underline font-semibold py-1">
                         Akademik
                     </button>
                     @if($u->id !== auth()->id())
                     <button type="button" onclick="openResetModal('{{ $u->id }}', '{{ addslashes($u->name) }}', '{{ $u->npm }}')" 
-                            class="text-slate-700 hover:text-slate-900 hover:underline font-semibold py-1">
+                            style="min-height:44px;"
+                            class="inline-flex items-center text-slate-700 hover:text-slate-900 hover:underline font-semibold py-1">
                         Reset Sandi
                     </button>
                     <form method="POST" action="{{ route('admin.users.destroy', $u) }}" class="inline ml-auto" onsubmit="return confirm('PERINGATAN: Apakah Anda yakin ingin menghapus akun pengguna \'{{ addslashes($u->name) }}\' secara permanen dari sistem?')">
                         @csrf
                         @method('DELETE')
-                        <button type="submit" class="text-rose-600 hover:text-rose-800 hover:underline font-semibold py-1">
+                        <button type="submit" style="min-height:44px;" class="inline-flex items-center text-rose-600 hover:text-rose-800 hover:underline font-semibold py-1">
                             Hapus
                         </button>
                     </form>
@@ -162,7 +169,7 @@
                             <th class="px-4 py-3 border-r border-slate-200 w-32">Peran / Role</th>
                             <th class="px-4 py-3 border-r border-slate-200 w-32 text-center">Semester</th>
                             <th class="px-4 py-3 border-r border-slate-200 w-32 text-center">Status Akademik</th>
-                            <th class="px-4 py-3 text-right w-44">Tindakan</th>
+                            <th class="px-4 py-3 text-right" style="min-width:215px;">Tindakan</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-200">
@@ -197,13 +204,17 @@
                                 </span>
                             </td>
                             <td class="px-4 py-3 text-right">
-                                <div class="flex items-center justify-end gap-3">
-                                    <button onclick="openAcademicModal({{ json_encode($u) }})" 
+                                <div class="flex items-center justify-end gap-3 whitespace-nowrap">
+                                    <button type="button" onclick="openEditIdentityModal({{ json_encode(['id' => $u->id, 'name' => $u->name, 'npm' => $u->npm]) }})"
+                                            class="text-blue-700 hover:text-blue-900 hover:underline text-[11px] font-semibold transition">
+                                        Edit Nama/NPM
+                                    </button>
+                                    <button type="button" onclick="openAcademicModal({{ json_encode($u) }})" 
                                             class="text-slate-700 hover:text-slate-900 hover:underline text-[11px] font-semibold transition">
                                         Akademik
                                     </button>
                                     @if($u->id !== auth()->id())
-                                    <button onclick="openResetModal('{{ $u->id }}', '{{ addslashes($u->name) }}', '{{ $u->npm }}')" 
+                                    <button type="button" onclick="openResetModal('{{ $u->id }}', '{{ addslashes($u->name) }}', '{{ $u->npm }}')" 
                                             class="text-slate-700 hover:text-slate-900 hover:underline text-[11px] font-semibold transition">
                                         Sandi
                                     </button>
@@ -382,6 +393,89 @@
     </div>
 </div>
 
+<!-- MODAL EDIT NAMA & NPM -->
+<div id="modal-edit-identity"
+     role="dialog"
+     aria-modal="true"
+     aria-labelledby="modal-edit-identity-title"
+     onclick="if(event.target===this){closeEditIdentityModal();}"
+     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 {{ (session('error_modal') === 'edit_identity' || $errors->hasAny(['edit_name', 'edit_npm'])) ? '' : 'hidden' }} p-4">
+    <div class="bg-white rounded-xl border border-slate-200 w-full max-w-md max-h-[90dvh] flex flex-col p-5 sm:p-6 shadow-xl" onclick="event.stopPropagation()">
+        <div data-modal-drag-handle title="Tahan dan geser untuk memindahkan posisi" class="flex items-start justify-between pb-3 mb-3 border-b border-slate-100 shrink-0">
+            <div>
+                <h3 id="modal-edit-identity-title" class="text-sm font-bold text-slate-900">Edit Nama &amp; NPM Akun</h3>
+                <p id="edit-identity-subtitle" class="text-xs text-slate-500 mt-0.5">Perbaiki nama atau NPM jika terdapat teks terpotong atau keliru.</p>
+            </div>
+            <button type="button"
+                    onclick="closeEditIdentityModal()"
+                    style="min-width:44px; min-height:44px;"
+                    class="inline-flex items-center justify-center text-slate-500 hover:text-slate-800 text-xl font-bold leading-none cursor-pointer -mr-2 -mt-2"
+                    aria-label="Tutup modal edit nama dan NPM">&times;</button>
+        </div>
+
+        @if(session('error_modal') === 'edit_identity' && $errors->any())
+        <div id="modal-edit-identity-error-box" class="mb-3 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl shrink-0">
+            <p class="font-bold text-rose-900 mb-1">Gagal Memperbarui Identitas Akun:</p>
+            <ul class="list-disc pl-4 space-y-0.5 text-rose-700">
+                @foreach($errors->all() as $err)
+                    <li>{{ $err }}</li>
+                @endforeach
+            </ul>
+        </div>
+        @endif
+
+        <form id="form-edit-identity"
+              method="POST"
+              action="{{ session('error_edit_user_id') ? url('/admin/users/' . session('error_edit_user_id') . '/identity') : '' }}"
+              autocomplete="off"
+              class="space-y-4 overflow-y-auto flex-1 custom-scrollbar pr-1"
+              onsubmit="return confirm('Apakah Anda yakin ingin menyimpan perubahan nama dan NPM akun ini?')">
+            @csrf
+            @method('PATCH')
+
+            <div>
+                <label for="edit-identity-name" class="block text-xs font-semibold text-slate-700 mb-1">Nama Lengkap <span class="text-rose-500">*</span></label>
+                <input type="text"
+                       name="edit_name"
+                       id="edit-identity-name"
+                       required
+                       maxlength="100"
+                       autocomplete="off"
+                       value="{{ session('error_modal') === 'edit_identity' ? old('edit_name') : '' }}"
+                       placeholder="Nama lengkap mahasiswa atau pengurus"
+                       class="w-full text-xs px-3 py-2 border {{ $errors->has('edit_name') ? 'border-rose-400 ring-2 ring-rose-100 bg-rose-50/20' : 'border-slate-300' }} rounded-lg focus:ring-2 focus:ring-slate-900">
+                @error('edit_name')
+                    <p class="text-rose-600 text-[11px] mt-1 font-semibold">{{ $message }}</p>
+                @enderror
+            </div>
+
+            <div>
+                <label for="edit-identity-npm" class="block text-xs font-semibold text-slate-700 mb-1">NPM (Nomor Pokok Mahasiswa) <span class="text-rose-500">*</span></label>
+                <input type="text"
+                       name="edit_npm"
+                       id="edit-identity-npm"
+                       required
+                       minlength="3"
+                       maxlength="30"
+                       pattern="\S+"
+                       autocomplete="off"
+                       value="{{ session('error_modal') === 'edit_identity' ? old('edit_npm') : '' }}"
+                       placeholder="Nomor Pokok Mahasiswa tanpa spasi"
+                       class="w-full text-xs font-mono px-3 py-2 border {{ $errors->has('edit_npm') ? 'border-rose-400 ring-2 ring-rose-100 bg-rose-50/20' : 'border-slate-300' }} rounded-lg focus:ring-2 focus:ring-slate-900">
+                <p class="text-[11px] text-slate-500 mt-1">Email institusi akun otomatis menyesuaikan NPM baru (@mail.upstegal.ac.id).</p>
+                @error('edit_npm')
+                    <p class="text-rose-600 text-[11px] mt-1 font-semibold">{{ $message }}</p>
+                @enderror
+            </div>
+
+            <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button type="button" onclick="closeEditIdentityModal()" style="min-height:40px;" class="px-3.5 py-1.5 border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50">Batal</button>
+                <button type="submit" style="min-height:40px;" class="px-4 py-1.5 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 transition">Simpan Perubahan</button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <!-- MODAL UPDATE STATUS AKADEMIK INDIVIDU -->
 <div id="modal-academic" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 hidden p-4">
     <div class="bg-white rounded-xl border border-slate-200 w-full max-w-sm p-6 shadow-xl">
@@ -522,6 +616,33 @@
         document.getElementById('modal-reset').classList.remove('hidden');
     }
 
+    function openEditIdentityModal(u) {
+        const form = document.getElementById('form-edit-identity');
+        if (form) {
+            form.action = '/admin/users/' + u.id + '/identity';
+        }
+        const nameEl = document.getElementById('edit-identity-name');
+        const npmEl = document.getElementById('edit-identity-npm');
+        const subEl = document.getElementById('edit-identity-subtitle');
+        const errBox = document.getElementById('modal-edit-identity-error-box');
+        if (nameEl) nameEl.value = u.name || '';
+        if (npmEl) npmEl.value = u.npm || '';
+        if (subEl) subEl.textContent = 'Mengubah identitas akun untuk ' + (u.name || '') + ' (' + (u.npm || '') + ')';
+        if (errBox) errBox.classList.add('hidden');
+        const modal = document.getElementById('modal-edit-identity');
+        if (modal) {
+            modal.classList.remove('hidden');
+            setTimeout(function() {
+                if (nameEl) nameEl.focus();
+            }, 60);
+        }
+    }
+
+    function closeEditIdentityModal() {
+        const modal = document.getElementById('modal-edit-identity');
+        if (modal) modal.classList.add('hidden');
+    }
+
     function openAcademicModal(u) {
         document.getElementById('form-academic').action = '/admin/users/' + u.id + '/academic';
         document.getElementById('academic-user-name').textContent = u.name;
@@ -547,7 +668,7 @@
     // Keyboard navigation: Escape key closes any open modal (R-32)
     document.addEventListener('keydown', function(e) {
         if (e.key === 'Escape') {
-            const modals = ['modal-promote', 'modal-user', 'modal-academic', 'modal-reset'];
+            const modals = ['modal-promote', 'modal-user', 'modal-edit-identity', 'modal-academic', 'modal-reset'];
             modals.forEach(function(id) {
                 const el = document.getElementById(id);
                 if (el && !el.classList.contains('hidden')) {

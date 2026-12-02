@@ -3518,7 +3518,7 @@
             const objUrl = URL.createObjectURL(file);
             img.onload = function() {
                 URL.revokeObjectURL(objUrl);
-                const maxDim = 1600;
+                const maxDim = 2048;
                 const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
                 const w = Math.max(32, Math.round((img.naturalWidth || 1) * scale));
                 const h = Math.max(32, Math.round((img.naturalHeight || 1) * scale));
@@ -3534,7 +3534,7 @@
                     if (!blob || blob.size <= 0) { resolve(file); return; }
                     const baseName = file.name.replace(/\.[^.]+$/, '') || 'dokumen';
                     resolve(new File([blob], baseName + '.jpg', { type: 'image/jpeg' }));
-                }, 'image/jpeg', 0.86);
+                }, 'image/jpeg', 0.90);
             };
             img.onerror = function() {
                 URL.revokeObjectURL(objUrl);
@@ -3696,6 +3696,26 @@
                 + '</div>';
         }
 
+        let auditHtml = '';
+        const vc = draft.validation_checks || {};
+        const auditTags = [];
+        if (Number(draft.verification_passes || 1) >= 2) {
+            auditTags.push('Audit Ulang 2-Tahap');
+        }
+        if (vc.image_quality === 'sharp') auditTags.push('Gambar Tajam');
+        else if (vc.image_quality === 'acceptable') auditTags.push('Gambar Cukup Jelas');
+        if (vc.math_consistent === true) auditTags.push('Hitungan Cocok');
+        else if (vc.math_consistent === false) auditTags.push('Cek Total Hitungan');
+
+        if (auditTags.length > 0 || (vc.analysis_summary && vc.analysis_summary.trim() !== '')) {
+            auditHtml = `
+                <div style="margin:6px 0 8px; padding:7px 9px; border-radius:8px; background:#f8fafc; border:1px solid #cbd5e1; font-size:10.5px; color:#334155; line-height:1.45;">
+                    <div style="font-weight:700; color:#0f172a; margin-bottom:2px;">Validasi Gemini: ${escapeHtml(auditTags.join(' · ') || 'Terverifikasi')}</div>
+                    ${vc.analysis_summary ? '<div>' + escapeHtml(vc.analysis_summary) + '</div>' : ''}
+                </div>
+            `;
+        }
+
         let previewRowHtml = '';
         if (draft.preview_url) {
             previewRowHtml = `
@@ -3734,6 +3754,7 @@
                             <span class="chatbot-draft-badge ${confClass}">${escapeHtml(confLabel)}</span>
                         </div>
                         ${previewRowHtml}
+                        ${auditHtml}
                         ${warningsHtml}
                         ${bodyHtml}
                         <div class="chatbot-draft-actions">
@@ -3759,7 +3780,23 @@
 
         if (draft.kind === 'single_transaction') {
             const d = draft.data || {};
+            let itemsHtml = '';
+            if (Array.isArray(d.items) && d.items.length > 0) {
+                const itemRows = d.items.slice(0, 8).map(it => {
+                    const qtyPart = Number(it.qty || 1) > 1 ? (' (' + Number(it.qty) + 'x)') : '';
+                    const pricePart = Number(it.price || 0) > 0 ? (' - ' + formatRupiahUi(it.price)) : '';
+                    return '<li>' + escapeHtml(it.name || '') + qtyPart + pricePart + '</li>';
+                }).join('');
+                const extraCount = d.items.length > 8 ? ('<li>...dan ' + (d.items.length - 8) + ' item lainnya</li>') : '';
+                itemsHtml = `
+                    <div style="margin-bottom:8px; padding:7px 9px; border-radius:8px; background:#f8fafc; border:1px solid #e2e8f0; font-size:10.5px; color:#334155;">
+                        <div style="font-weight:700; color:#0f172a; margin-bottom:3px;">Rincian Item Terbaca:</div>
+                        <ul style="margin:0; padding-left:16px;">${itemRows}${extraCount}</ul>
+                    </div>
+                `;
+            }
             return `
+                ${itemsHtml}
                 <div class="chatbot-draft-grid">
                     <div class="chatbot-draft-field">
                         <label for="df-type-${id}">Jenis Transaksi</label>
@@ -3874,15 +3911,21 @@
                 `;
             });
         } else {
-            tableHeaders = '<th>Pilih</th><th>Nama & NPM</th><th>Role / Smt</th><th>Status</th>';
+            tableHeaders = '<th>Pilih</th><th>Nama & NPM (Bisa Diedit)</th><th>Role / Smt</th><th>Status</th>';
             rows.forEach(r => {
                 const isReady = r.status === 'ready';
+                const isSkip = r.status === 'skip';
                 const statusClass = 'is-' + r.status;
-                const statusText = isReady ? 'Siap' : (r.status === 'skip' ? 'Lewati' : 'Error');
+                const statusText = isReady ? 'Siap' : (isSkip ? 'Lewati' : 'Error');
+                const idxNum = Number(r.index);
+                const cellIdentity = isSkip
+                    ? `<strong>${escapeHtml(r.name)}</strong><br><span style="color:#475569;">${escapeHtml(r.npm)}</span>`
+                    : `<input type="text" id="df-edit-name-${id}-${idxNum}" value="${escapeHtml(r.name)}" maxlength="100" aria-label="Edit nama baris ${idxNum + 1}" style="width:100%; min-width:110px; box-sizing:border-box; padding:3px 5px; margin-bottom:3px; border:1px solid #94a3b8; border-radius:5px; font-size:11px; color:#0f172a; background:#ffffff;">`
+                      + `<input type="text" id="df-edit-npm-${id}-${idxNum}" value="${escapeHtml(r.npm)}" maxlength="30" aria-label="Edit NPM baris ${idxNum + 1}" style="width:100%; min-width:110px; box-sizing:border-box; padding:3px 5px; border:1px solid #94a3b8; border-radius:5px; font-size:10.5px; font-family:monospace; color:#0f172a; background:#ffffff;">`;
                 tableRows += `
                     <tr>
-                        <td><input type="checkbox" name="df-row-${id}" value="${Number(r.index)}" ${isReady ? 'checked' : 'disabled'} onchange="updateBatchConfirmLabel('${id}')"></td>
-                        <td><strong>${escapeHtml(r.name)}</strong><br><span style="color:#475569;">${escapeHtml(r.npm)}</span></td>
+                        <td><input type="checkbox" name="df-row-${id}" value="${idxNum}" ${isReady ? 'checked' : (isSkip ? 'disabled' : '')} onchange="updateBatchConfirmLabel('${id}')"></td>
+                        <td>${cellIdentity}</td>
                         <td>${escapeHtml(r.role)}<br><span style="color:#475569;">${escapeHtml(r.semester)}</span></td>
                         <td><span class="chatbot-row-status ${statusClass}">${statusText}</span><div style="font-size:10px; color:#475569; margin-top:2px;">${escapeHtml(r.reason || '')}</div></td>
                     </tr>
@@ -3952,10 +3995,24 @@
         }
 
         const selected = [];
+        const editedRows = {};
         document.querySelectorAll(`input[name="df-row-${draftId}"]:checked`).forEach(cb => {
-            selected.push(Number(cb.value));
+            const idx = Number(cb.value);
+            selected.push(idx);
+            if (draft.kind === 'batch_users') {
+                const nameInp = document.getElementById(`df-edit-name-${draftId}-${idx}`);
+                const npmInp = document.getElementById(`df-edit-npm-${draftId}-${idx}`);
+                if (nameInp || npmInp) {
+                    editedRows[idx] = {
+                        name: nameInp ? nameInp.value.trim() : '',
+                        npm: npmInp ? npmInp.value.trim() : '',
+                    };
+                }
+            }
         });
-        return { selected_indices: selected };
+        return draft.kind === 'batch_users'
+            ? { selected_indices: selected, edited_rows: editedRows }
+            : { selected_indices: selected };
     }
 
     function setDraftCardControlsDisabled(draftId, disabled) {
@@ -4304,24 +4361,25 @@
         sendLensFrameToGemini('manual');
     };
 
-    function snapshotLensVideoDataUrl() {
+    function snapshotLensVideoDataUrl(mode) {
         const video = document.getElementById('lens-video');
         const canvas = document.getElementById('lens-capture-canvas');
         if (!video || !canvas || video.videoWidth < 64) return null;
 
-        const maxDim = 1280;
+        const maxDim = mode === 'manual' ? 1920 : 1280;
+        const quality = mode === 'manual' ? 0.92 : 0.84;
         const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
         canvas.width = Math.max(64, Math.round(video.videoWidth * scale));
         canvas.height = Math.max(64, Math.round(video.videoHeight * scale));
         const ctx = canvas.getContext('2d');
         if (!ctx) return null;
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        return canvas.toDataURL('image/jpeg', 0.84);
+        return canvas.toDataURL('image/jpeg', quality);
     }
 
     async function sendLensFrameToGemini(mode) {
         if (lensRequestBusy) return;
-        const dataUrl = snapshotLensVideoDataUrl();
+        const dataUrl = snapshotLensVideoDataUrl(mode);
         if (!dataUrl) {
             setLensStatus('Frame kamera belum siap. Tunggu 1 detik lalu coba lagi.');
             return;

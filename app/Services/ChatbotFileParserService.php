@@ -9,9 +9,9 @@ use Illuminate\Support\Str;
 class ChatbotFileParserService
 {
     public const MAX_UPLOAD_BYTES = 4194304; // 4 MB
-    public const MAX_LENS_BYTES = 2621440; // 2.5 MB
+    public const MAX_LENS_BYTES = 3145728; // 3 MB
     public const MAX_SPREADSHEET_ROWS = 50;
-    public const MAX_IMAGE_DIMENSION = 1600;
+    public const MAX_IMAGE_DIMENSION = 2200;
     public const MAX_SOURCE_DIMENSION = 8000;
     public const QUARANTINE_TTL_SECONDS = 1200; // 20 menit
 
@@ -156,7 +156,7 @@ class ChatbotFileParserService
         }
 
         if (strlen($rawBytes) > self::MAX_LENS_BYTES) {
-            return ['success' => false, 'error' => 'Ukuran tangkapan kamera terlalu besar (maksimal 2,5 MB).'];
+            return ['success' => false, 'error' => 'Ukuran tangkapan kamera terlalu besar (maksimal 3 MB).'];
         }
 
         $detectedMime = $this->detectRealMime(null, $rawBytes);
@@ -288,12 +288,15 @@ class ChatbotFileParserService
             try {
                 $im = new \Imagick();
                 $im->readImageBlob($rawBytes);
+                if (method_exists($im, 'autoOrient')) {
+                    $im->autoOrient();
+                }
                 $im->stripImage();
                 if ($srcW > self::MAX_IMAGE_DIMENSION || $srcH > self::MAX_IMAGE_DIMENSION) {
                     $im->thumbnailImage(self::MAX_IMAGE_DIMENSION, self::MAX_IMAGE_DIMENSION, true);
                 }
                 $im->setImageFormat('jpeg');
-                $im->setImageCompressionQuality(86);
+                $im->setImageCompressionQuality(92);
                 $blob = $im->getImageBlob();
                 $im->clear();
                 $im->destroy();
@@ -351,9 +354,17 @@ class ChatbotFileParserService
             return null;
         }
 
-        $scale = min(1.0, self::MAX_IMAGE_DIMENSION / max($srcW, $srcH));
-        $dstW = max(1, (int) round($srcW * $scale));
-        $dstH = max(1, (int) round($srcH * $scale));
+        // Apply EXIF rotation before GD strips metadata so phone portrait receipts stay upright.
+        if ($detectedMime === 'image/jpeg') {
+            $orientation = $this->readJpegExifOrientation($rawBytes);
+            $src = $this->applyExifOrientationToGd($src, $orientation);
+        }
+
+        $actualW = imagesx($src);
+        $actualH = imagesy($src);
+        $scale = min(1.0, self::MAX_IMAGE_DIMENSION / max($actualW, $actualH, 1));
+        $dstW = max(1, (int) round($actualW * $scale));
+        $dstH = max(1, (int) round($actualH * $scale));
 
         $dst = @imagecreatetruecolor($dstW, $dstH);
         if (!$dst) {
@@ -364,16 +375,103 @@ class ChatbotFileParserService
         // Paint opaque white background so transparent PNGs remain legible for OCR.
         $white = imagecolorallocate($dst, 255, 255, 255);
         imagefill($dst, 0, 0, $white);
-        imagecopyresampled($dst, $src, 0, 0, 0, 0, $dstW, $dstH, $srcW, $srcH);
+        imagecopyresampled($dst, $src, 0, 0, 0, 0, $dstW, $dstH, $actualW, $actualH);
 
         ob_start();
-        $ok = imagejpeg($dst, null, 86);
+        $ok = imagejpeg($dst, null, 92);
         $output = ob_get_clean();
 
         imagedestroy($src);
         imagedestroy($dst);
 
         return ($ok && is_string($output) && $output !== '') ? $output : null;
+    }
+
+    private function readJpegExifOrientation(string $rawBytes): int
+    {
+        if (function_exists('exif_read_data')) {
+            $stream = @fopen('php://memory', 'r+');
+            if ($stream) {
+                fwrite($stream, $rawBytes);
+                rewind($stream);
+                $exif = @exif_read_data($stream, 'IFD0', false, false);
+                fclose($stream);
+                if (is_array($exif) && isset($exif['Orientation'])) {
+                    return (int) $exif['Orientation'];
+                }
+            }
+        }
+
+        // Pure-PHP JPEG APP1 EXIF orientation fallback when ext-exif is absent.
+        $len = strlen($rawBytes);
+        if ($len < 12 || substr($rawBytes, 0, 2) !== "\xFF\xD8") {
+            return 1;
+        }
+
+        $offset = 2;
+        while ($offset + 4 < $len) {
+            if ($rawBytes[$offset] !== "\xFF") {
+                break;
+            }
+            $marker = ord($rawBytes[$offset + 1]);
+            if ($marker === 0xDA || $marker === 0xD9) {
+                break;
+            }
+            $segLen = unpack('n', substr($rawBytes, $offset + 2, 2))[1];
+            if ($segLen < 2 || $offset + 2 + $segLen > $len) {
+                break;
+            }
+            if ($marker === 0xE1 && substr($rawBytes, $offset + 4, 6) === "Exif\x00\x00") {
+                $tiffStart = $offset + 10;
+                $endian = substr($rawBytes, $tiffStart, 2);
+                $isLittle = ($endian === 'II');
+                if (!$isLittle && $endian !== 'MM') {
+                    return 1;
+                }
+                $u16 = $isLittle ? 'v' : 'n';
+                $u32 = $isLittle ? 'V' : 'N';
+                $ifdOffset = unpack($u32, substr($rawBytes, $tiffStart + 4, 4))[1];
+                $ifdPos = $tiffStart + $ifdOffset;
+                if ($ifdPos + 2 > $len) {
+                    return 1;
+                }
+                $entries = unpack($u16, substr($rawBytes, $ifdPos, 2))[1];
+                for ($i = 0; $i < $entries; $i++) {
+                    $entryPos = $ifdPos + 2 + ($i * 12);
+                    if ($entryPos + 12 > $len) {
+                        break;
+                    }
+                    $tag = unpack($u16, substr($rawBytes, $entryPos, 2))[1];
+                    if ($tag === 0x0112) {
+                        return (int) unpack($u16, substr($rawBytes, $entryPos + 8, 2))[1];
+                    }
+                }
+                return 1;
+            }
+            $offset += 2 + $segLen;
+        }
+
+        return 1;
+    }
+
+    private function applyExifOrientationToGd($img, int $orientation)
+    {
+        if (!function_exists('imagerotate')) {
+            return $img;
+        }
+        $rotated = null;
+        if ($orientation === 3) {
+            $rotated = @imagerotate($img, 180, 0);
+        } elseif ($orientation === 6) {
+            $rotated = @imagerotate($img, -90, 0);
+        } elseif ($orientation === 8) {
+            $rotated = @imagerotate($img, 90, 0);
+        }
+        if ($rotated) {
+            imagedestroy($img);
+            return $rotated;
+        }
+        return $img;
     }
 
     private function hasValidImageMagicHeader(string $rawBytes, string $mime): bool
