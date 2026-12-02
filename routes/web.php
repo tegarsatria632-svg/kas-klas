@@ -15,7 +15,7 @@ Route::get('/', function () {
 
 // Authentication (NPM based)
 Route::get('/login', [AuthController::class, 'showLoginForm'])->name('login');
-Route::post('/login', [AuthController::class, 'login']);
+Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:20,1');
 Route::match(['get', 'post'], '/logout', [AuthController::class, 'logout'])->name('logout');
 
 // Anti-419 CSRF Token Auto-Refresh Endpoint (Guest & Auth)
@@ -30,10 +30,14 @@ Route::middleware('auth')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
 
     // Pengaturan Sandi Mandiri (User Ganti Password Sendiri)
-    Route::post('/password/update', [AuthController::class, 'updatePassword'])->name('password.update');
+    Route::post('/password/update', [AuthController::class, 'updatePassword'])
+        ->middleware('throttle:10,1')
+        ->name('password.update');
 
     // AI Chatbot Routes
-    Route::post('/chatbot/chat', [ChatbotController::class, 'chat'])->name('chatbot.chat');
+    Route::post('/chatbot/chat', [ChatbotController::class, 'chat'])
+        ->middleware('throttle:30,1')
+        ->name('chatbot.chat');
     Route::post('/chatbot/clear', [ChatbotController::class, 'clearHistory'])->name('chatbot.clear');
 
     // Upload dokumen, pemindai kamera Lens, dan konfirmasi draft (hanya pengurus, mahasiswa tidak diizinkan)

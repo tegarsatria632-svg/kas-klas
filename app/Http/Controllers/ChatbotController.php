@@ -7,6 +7,7 @@ use App\Models\DuesPayment;
 use App\Models\User;
 use App\Models\AuditLog;
 use App\Services\AcademicService;
+use App\Services\InputSecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -200,7 +201,7 @@ class ChatbotController extends Controller
         $aiResult = $this->callAiWithFallback($messages, 0.5, 600);
 
         if ($aiResult['success']) {
-            $aiReply = $aiResult['reply'];
+            $aiReply = InputSecurityService::scrubAiVendorIdentity((string) $aiResult['reply'], 'Asisten Sistem');
 
             // Simpan riwayat percakapan asli
             $history[] = ['role' => 'user', 'content' => $request->input('message')];
@@ -215,7 +216,6 @@ class ChatbotController extends Controller
             return response()->json([
                 'success' => true,
                 'reply' => $aiReply,
-                'provider' => $aiResult['provider'],
                 'action_executed' => false,
             ]);
         } else {
@@ -404,6 +404,26 @@ class ChatbotController extends Controller
     {
         $msg = trim((string) $message);
         $lower = strtolower($msg);
+
+        // 0. BLOKIR PAYLOAD SKRIP / HTML / SQL INJECTION SEBELUM CRUD ATAU AI
+        $threatType = InputSecurityService::detectMaliciousInput($msg);
+        if ($threatType !== null) {
+            AuditLog::record(
+                'chatbot_script_blocked',
+                'Pesan chatbot ditolak karena terdeteksi pola skrip/injeksi: ' . InputSecurityService::safeAuditSnippet($msg, 100),
+                $user,
+                'chatbot',
+                ['reason' => $threatType]
+            );
+
+            return [
+                'success' => true,
+                'is_warning' => true,
+                'is_blocked' => false,
+                'reply' => 'Permintaan ditolak karena mengandung pola skrip atau kode tidak aman. Gunakan teks biasa tanpa tag HTML, JavaScript, atau perintah SQL.',
+                'http_status' => 200,
+            ];
+        }
 
         // 1. PRIVASI & KREDENSIAL RAHASIA (Private credentials / passwords / hashes / tokens)
         $isAskingHowToChangeOwnPw = preg_match('/\b(?:cara|bagaimana|gimana|panduan|tata\s*cara|letak|posisi|dimana|di\s*mana)\s+.*(?:ganti|ubah|atur|reset)\s+(?:sandi|password|kata\s*sandi|pw)\b/i', $lower) ||
@@ -902,7 +922,7 @@ class ChatbotController extends Controller
     private function findUserByQuery(?string $query)
     {
         $clean = trim((string) $query);
-        if ($clean === '') {
+        if ($clean === '' || InputSecurityService::hasUnsafeMarkup($clean)) {
             return null;
         }
 
@@ -921,23 +941,25 @@ class ChatbotController extends Controller
         }
 
         // 3. Exact case-insensitive nama lengkap
-        $lower = strtolower($clean);
+        $lower = mb_strtolower($clean, 'UTF-8');
         $byExactName = User::whereRaw('LOWER(TRIM(name)) = ?', [$lower])->first();
         if ($byExactName) {
             return $byExactName;
         }
 
-        // 4. Partial case-insensitive nama lengkap
-        $byLike = User::whereRaw('LOWER(name) LIKE ?', ['%' . $lower . '%'])->first();
+        // 4. Partial case-insensitive nama lengkap dengan wildcard LIKE di-escape
+        $escapedLower = InputSecurityService::escapeLike($lower);
+        $byLike = User::whereRaw("LOWER(name) LIKE ? ESCAPE '!'", ['%' . $escapedLower . '%'])->first();
         if ($byLike) {
             return $byLike;
         }
 
-        // 5. Fallback per token nama (>= 3 huruf)
+        // 5. Fallback per token nama (>= 3 huruf) dengan wildcard LIKE di-escape
         $tokens = preg_split('/\s+/', $lower);
         foreach ($tokens as $tok) {
-            if (strlen($tok) >= 3) {
-                $found = User::whereRaw('LOWER(name) LIKE ?', ['%' . $tok . '%'])->first();
+            if (mb_strlen($tok, 'UTF-8') >= 3) {
+                $escapedTok = InputSecurityService::escapeLike($tok);
+                $found = User::whereRaw("LOWER(name) LIKE ? ESCAPE '!'", ['%' . $escapedTok . '%'])->first();
                 if ($found) {
                     return $found;
                 }
@@ -3537,6 +3559,7 @@ Kamu memiliki akses PENUH ke SELURUH data di web ini secara real-time:
 
 2. **BATASAN KEAMANAN, PRIVASI & ETIKA (MUTLAK DIHARGAI & DITOLAK)**:
    - **Privasi Kredensial (Private)**: DILARANG KERAS membeberkan atau menyebutkan password, kata sandi, hash (bcrypt), token, PIN, atau kredensial akun siapa pun (baik akun sendiri maupun admin/pengguna lain). Tolak tegas: "Informasi kata sandi (password), hash, dan kredensial akun bersifat rahasia dan privat demi menjaga keamanan akun dan sistem."
+   - **Identitas Profesional (White-Label)**: Kamu adalah **Asisten Virtual Sistem Pengelolaan Kas S1 Informatika UPS Tegal**. DILARANG KERAS menyebut, membocorkan, atau merujuk nama model AI, penyedia API, atau vendor pihak ketiga apa pun (seperti Gemini, GPT, ChatGPT, OpenAI, Groq, OpenRouter, Llama, Qwen, Gemma, Claude, Google, dll.). Jika pengguna menanyakan teknologi atau model yang dipakai, jawab sopan bahwa kamu adalah asisten resmi Sistem Pengelolaan Kas Kelas Informatika UPS Tegal.
    - Jika pengguna bertanya cara mengganti kata sandi akunnya sendiri, jelaskan bahwa mereka dapat mengubahnya melalui tombol **"Pengaturan Sandi"** di navigasi sidebar kiri bawah.
    - **Bahasa Kasar & Ujaran Kebencian (Toxic)**: DILARANG merespons kata-kata kasar, caci maki, ejekan, atau hinaan. Tolak dengan sopan dan ingatkan untuk bertutur kata baik.
    - **Konten Vulgar & Pornografi (Vulgar)**: DILARANG KERAS melayani percakapan bermuatan seksual, vulgar, cabul, atau pornografi. Tolak dengan tegas dan sopan.
@@ -3565,14 +3588,14 @@ Kamu memahami tata letak fisik dan letak persis seluruh tombol pada antarmuka we
    • Menampilkan status iuran kas bulan berjalan (4 minggu M1-M4) serta info pengurus kelas aktif (Ketua & Bendahara Kelas).
 4. Halaman Buku Kas Kelas (Menu ke-2 Sidebar):
    • Toolbar Atas: Filter Semester/Bulan/Tahun, tombol pintas Arsip Kas, serta tombol '+ Catat Transaksi' dan 'Atur Tarif Iuran' (khusus Bendahara).
-   • Matriks Iuran Mingguan: Monitoring status bayar per mahasiswa untuk Minggu 1 s/d 4 beserta tombol 'Bayar' dan 'Batalkan' (khusus Bendahara).
+   • Matriks Iuran Mingguan: Monitoring status bayar per mahasiswa untuk Minggu 1 s/d 4, dilengkapi kotak pencarian mahasiswa berdasarkan nama atau NPM, serta tombol 'Bayar' dan 'Batalkan' (khusus Bendahara).
 5. Halaman Arsip & Rekapitulasi (Menu ke-3 Sidebar):
    • Pusat informasi saldo kas, total pemasukan, total pengeluaran, dan riwayat mutasi (read-only).
    • Bar Tab Mode di bagian atas: 'Per Bulan', 'Per Semester', dan 'Semua Periode'.
 6. Halaman Kelola Akun & Semester (Menu ke-4 Sidebar - Khusus Super Admin & Ketua Kelas):
    • Toolbar Kanan Atas: Tombol 'Tambah Akun Baru'.
    • Panel Sinkronisasi Semester Aktif Kelas (Semester 1 s/d 8) dan kenaikan semester massal.
-   • Daftar Akun Pengguna: Edit Nama/NPM, ubah role, pembaruan akademik, reset sandi, dan hapus akun.
+   • Daftar Akun Pengguna: Pencarian akun berdasarkan nama/NPM/email, filter semester dan status akademik, Edit Nama/NPM, ubah role, pembaruan akademik, reset sandi, dan hapus akun.
 7. Widget AI Chatbot:
    • Tombol mengambang (floating) di sudut kanan bawah layar pada semua halaman, dan jendela chat dapat digeser (draggable) posisinya di layar.
 

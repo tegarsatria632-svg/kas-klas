@@ -188,7 +188,7 @@ class ChatbotDocumentCrudService
                 }
 
                 $map = $this->mergeAiColumnMap($map, $aiMap, $user->role);
-                $aiModel = 'gemini-column-mapper';
+                $aiModel = 'column-mapper';
             }
         }
 
@@ -421,7 +421,7 @@ class ChatbotDocumentCrudService
             }
         }
 
-        $prefix = $draft['source'] === 'chatbot_lens' ? '[Via AI Lens] ' : '[Via AI Berkas] ';
+        $prefix = $draft['source'] === 'chatbot_lens' ? '[Via Pemindai Kamera] ' : '[Via Unggah Dokumen] ';
         $finalDescription = substr($prefix . $description, 0, 255);
 
         $duplicate = KasTransaction::where('semester', $activeSemester)
@@ -471,7 +471,7 @@ class ChatbotDocumentCrudService
 
         AuditLog::record(
             'catat_transaksi',
-            "Mencatat {$type} sebesar Rp " . number_format($amount, 0, ',', '.') . " ({$finalDescription}) dari validasi Gemini Vision",
+            "Mencatat {$type} sebesar Rp " . number_format($amount, 0, ',', '.') . " ({$finalDescription}) dari verifikasi dokumen",
             $user,
             $draft['source'],
             [
@@ -553,7 +553,7 @@ class ChatbotDocumentCrudService
         $weeksLabel = implode(', ', array_map(function ($w) {
             return 'Mg ' . $w;
         }, $weeksToPay));
-        $prefix = $draft['source'] === 'chatbot_lens' ? '[Via AI Lens] ' : '[Via AI Berkas] ';
+        $prefix = $draft['source'] === 'chatbot_lens' ? '[Via Pemindai Kamera] ' : '[Via Unggah Dokumen] ';
         $description = substr("{$prefix}Iuran Kas: {$student->name} ({$weeksLabel} Bln {$month}/{$year} - {$activeSemester})", 0, 255);
 
         $promotedPath = null;
@@ -607,7 +607,7 @@ class ChatbotDocumentCrudService
         $namaBulan = AcademicService::getNamaBulan($month);
         AuditLog::record(
             'bayar_iuran',
-            "Mencatat iuran {$student->name} (NPM: {$student->npm}) {$weeksLabel} {$namaBulan} {$year} sebesar Rp " . number_format($amount, 0, ',', '.') . " via validasi bukti Gemini Vision",
+            "Mencatat iuran {$student->name} (NPM: {$student->npm}) {$weeksLabel} {$namaBulan} {$year} sebesar Rp " . number_format($amount, 0, ',', '.') . " via verifikasi bukti dokumen",
             $user,
             $draft['source'],
             [
@@ -686,7 +686,7 @@ class ChatbotDocumentCrudService
                 $promotedPath = $this->fileParser->promoteImageToPublicNotes($draft['temp_path']);
             }
 
-            $prefix = $draft['source'] === 'chatbot_lens' ? '[Via AI Lens] ' : '[Via AI Berkas] ';
+            $prefix = $draft['source'] === 'chatbot_lens' ? '[Via Pemindai Kamera] ' : '[Via Unggah Dokumen] ';
             foreach ($plans as $plan) {
                 $st = $plan['student'];
                 $weeksLabel = implode(', ', array_map(function ($w) {
@@ -781,7 +781,7 @@ class ChatbotDocumentCrudService
 
         $toInsert = [];
         $simulatedBalance = $this->getSemesterBalance($activeSemester);
-        $prefix = $draft['source'] === 'chatbot_lens' ? '[Via AI Lens] ' : '[Via AI Berkas] ';
+        $prefix = $draft['source'] === 'chatbot_lens' ? '[Via Pemindai Kamera] ' : '[Via Unggah Dokumen] ';
 
         foreach ($selectedIndices as $idx) {
             $row = $rows[$idx] ?? null;
@@ -1763,7 +1763,6 @@ class ChatbotDocumentCrudService
             'confidence' => $draft['confidence'],
             'summary' => $draft['summary'],
             'source' => $draft['source'],
-            'ai_model' => $draft['ai_model'],
             'verification_passes' => (int) ($draft['verification_passes'] ?? 1),
             'validation_checks' => is_array($draft['validation_checks'] ?? null) ? $draft['validation_checks'] : [],
             'original_name' => $draft['original_name'],

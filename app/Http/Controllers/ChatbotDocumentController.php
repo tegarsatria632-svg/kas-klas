@@ -8,6 +8,7 @@ use App\Services\AcademicService;
 use App\Services\ChatbotDocumentCrudService;
 use App\Services\ChatbotFileParserService;
 use App\Services\GeminiVisionService;
+use App\Services\InputSecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -65,6 +66,21 @@ class ChatbotDocumentController extends Controller
         ]);
 
         $note = trim((string) $request->input('note', ''));
+        if ($note !== '' && InputSecurityService::detectMaliciousInput($note) !== null) {
+            AuditLog::record(
+                'chatbot_script_blocked',
+                'Catatan unggahan dokumen ditolak karena pola skrip/injeksi: ' . InputSecurityService::safeAuditSnippet($note, 100),
+                $user,
+                'chatbot_file',
+                ['reason' => InputSecurityService::detectMaliciousInput($note)]
+            );
+
+            return response()->json([
+                'success' => false,
+                'reply' => 'Catatan ditolak karena mengandung pola skrip atau kode tidak aman.',
+            ], 422);
+        }
+
         $ingested = $this->fileParser->ingestUploadedFile($request->file('file'), (int) $user->id);
         if (empty($ingested['success'])) {
             return response()->json([
@@ -119,7 +135,7 @@ class ChatbotDocumentController extends Controller
             $this->fileParser->deleteQuarantineFile($ingested['temp_path'] ?? null);
             return response()->json([
                 'success' => false,
-                'reply' => $visionResult['error'] ?? 'Gemini Vision gagal membaca dokumen.',
+                'reply' => $visionResult['error'] ?? 'Sistem validasi dokumen gagal membaca berkas. Silakan coba unggah ulang.',
             ], 502);
         }
 
@@ -128,15 +144,15 @@ class ChatbotDocumentController extends Controller
             $this->fileParser->deleteQuarantineFile($ingested['temp_path'] ?? null);
             AuditLog::record(
                 'chatbot_prompt_injection_blocked',
-                'Dokumen ditolak oleh Gemini Vision karena mengandung indikasi prompt injection.',
+                'Dokumen ditolak oleh sistem keamanan karena mengandung indikasi prompt injection.',
                 $user,
                 'chatbot_file',
-                ['original_name' => $ingested['original_name'], 'file_hash' => $ingested['file_hash'], 'ai_model' => $visionResult['model']]
+                ['original_name' => $ingested['original_name'], 'file_hash' => $ingested['file_hash']]
             );
 
             return response()->json([
                 'success' => false,
-                'reply' => 'Dokumen ditolak oleh validator keamanan Gemini Vision karena mengandung instruksi mencurigakan di dalam berkas.',
+                'reply' => 'Dokumen ditolak oleh sistem validasi keamanan karena mengandung instruksi mencurigakan di dalam berkas.',
             ], 422);
         }
 
@@ -149,7 +165,7 @@ class ChatbotDocumentController extends Controller
 
             return response()->json([
                 'success' => false,
-                'reply' => 'Validasi Gemini Vision menolak berkas ini: ' . $reason,
+                'reply' => 'Dokumen belum terbaca valid: ' . $reason,
             ], 422);
         }
 
@@ -158,7 +174,7 @@ class ChatbotDocumentController extends Controller
             $ingested,
             $user,
             'chatbot_file',
-            $visionResult['model']
+            'document-validator'
         );
 
         if (empty($draftResult['success'])) {
@@ -172,7 +188,6 @@ class ChatbotDocumentController extends Controller
             'success' => true,
             'reply' => $draftResult['draft']['summary'],
             'draft' => $draftResult['draft'],
-            'ai_model' => $visionResult['model'],
             'action_executed' => false,
         ]);
     }
@@ -206,6 +221,21 @@ class ChatbotDocumentController extends Controller
 
         $mode = (string) $request->input('mode', 'manual');
         $note = trim((string) $request->input('note', ''));
+        if ($note !== '' && InputSecurityService::detectMaliciousInput($note) !== null) {
+            AuditLog::record(
+                'chatbot_script_blocked',
+                'Catatan pemindaian kamera ditolak karena pola skrip/injeksi: ' . InputSecurityService::safeAuditSnippet($note, 100),
+                $user,
+                'chatbot_lens',
+                ['reason' => InputSecurityService::detectMaliciousInput($note)]
+            );
+
+            return response()->json([
+                'success' => false,
+                'detected' => false,
+                'reply' => 'Catatan ditolak karena mengandung pola skrip atau kode tidak aman.',
+            ], 422);
+        }
 
         $ingested = $this->fileParser->ingestCameraDataUrl((string) $request->input('image_data'), (int) $user->id);
         if (empty($ingested['success'])) {
@@ -230,7 +260,7 @@ class ChatbotDocumentController extends Controller
             return response()->json([
                 'success' => false,
                 'detected' => false,
-                'reply' => $visionResult['error'] ?? 'Gemini Vision tidak dapat merespons.',
+                'reply' => $visionResult['error'] ?? 'Sistem validasi dokumen sedang tidak merespons. Silakan coba beberapa saat lagi.',
             ], 502);
         }
 
@@ -240,10 +270,10 @@ class ChatbotDocumentController extends Controller
             $this->fileParser->deleteQuarantineFile($ingested['temp_path'] ?? null);
             AuditLog::record(
                 'chatbot_prompt_injection_blocked',
-                'Frame kamera Lens ditolak karena terdeteksi indikasi prompt injection.',
+                'Tangkapan kamera ditolak karena terdeteksi indikasi prompt injection.',
                 $user,
                 'chatbot_lens',
-                ['file_hash' => $ingested['file_hash'], 'ai_model' => $visionResult['model']]
+                ['file_hash' => $ingested['file_hash']]
             );
 
             return response()->json([
@@ -263,14 +293,13 @@ class ChatbotDocumentController extends Controller
                     'success' => true,
                     'detected' => false,
                     'hint' => $hint,
-                    'ai_model' => $visionResult['model'],
                 ]);
             }
 
             return response()->json([
                 'success' => false,
                 'detected' => false,
-                'reply' => 'Dokumen belum terbaca valid oleh Gemini Vision: ' . $hint,
+                'reply' => 'Dokumen belum terbaca valid: ' . $hint,
             ], 422);
         }
 
@@ -279,7 +308,7 @@ class ChatbotDocumentController extends Controller
             $ingested,
             $user,
             'chatbot_lens',
-            $visionResult['model']
+            'document-validator'
         );
 
         if (empty($draftResult['success'])) {
@@ -295,7 +324,6 @@ class ChatbotDocumentController extends Controller
             'detected' => true,
             'reply' => $draftResult['draft']['summary'],
             'draft' => $draftResult['draft'],
-            'ai_model' => $visionResult['model'],
             'action_executed' => false,
         ]);
     }
@@ -359,6 +387,47 @@ class ChatbotDocumentController extends Controller
                 'selected_indices',
                 'edited_rows',
             ]);
+
+            if (isset($overrides['description']) && is_string($overrides['description']) && InputSecurityService::hasUnsafeMarkup($overrides['description'])) {
+                AuditLog::record(
+                    'chatbot_script_blocked',
+                    'Keterangan draft ditolak karena karakter/skrip tidak aman: ' . InputSecurityService::safeAuditSnippet($overrides['description'], 100),
+                    $user,
+                    'chatbot_draft',
+                    ['draft_id' => $draftId, 'field' => 'description']
+                );
+
+                return response()->json([
+                    'success' => false,
+                    'reply' => 'Keterangan draft mengandung karakter atau pola skrip yang tidak diizinkan.',
+                    'action_executed' => false,
+                ], 422);
+            }
+
+            if (isset($overrides['edited_rows']) && is_array($overrides['edited_rows'])) {
+                foreach ($overrides['edited_rows'] as $rowEdit) {
+                    if (!is_array($rowEdit)) {
+                        continue;
+                    }
+                    foreach (['name', 'npm', 'description'] as $fieldKey) {
+                        if (isset($rowEdit[$fieldKey]) && is_string($rowEdit[$fieldKey]) && InputSecurityService::hasUnsafeMarkup($rowEdit[$fieldKey])) {
+                            AuditLog::record(
+                                'chatbot_script_blocked',
+                                'Edit baris draft ditolak karena karakter/skrip tidak aman: ' . InputSecurityService::safeAuditSnippet($rowEdit[$fieldKey], 100),
+                                $user,
+                                'chatbot_draft',
+                                ['draft_id' => $draftId, 'field' => $fieldKey]
+                            );
+
+                            return response()->json([
+                                'success' => false,
+                                'reply' => 'Isian baris draft mengandung karakter atau pola skrip yang tidak diizinkan.',
+                                'action_executed' => false,
+                            ], 422);
+                        }
+                    }
+                }
+            }
 
             $result = $this->crudService->confirmDraft($draftId, $user, $overrides);
             if (empty($result['success'])) {

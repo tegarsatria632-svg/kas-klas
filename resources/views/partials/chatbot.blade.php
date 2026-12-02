@@ -1,5 +1,5 @@
 {{-- AI Chatbot Floating Widget --}}
-{{-- Terintegrasi dengan Groq AI untuk informasi keuangan kas dan akademik --}}
+{{-- Asisten Virtual untuk informasi keuangan kas dan akademik --}}
 
 <style>
     /* ===== CHATBOT FLOATING BUTTON ===== */
@@ -2262,7 +2262,7 @@
 </div>
 
 @if($canUseDocTools)
-{{-- Live Camera Scanner Modal (Google Lens style with Gemini Vision) --}}
+{{-- Modal Pemindai Kamera Dokumen Langsung --}}
 <div id="chatbot-lens-modal"
      role="dialog"
      aria-modal="true"
@@ -2394,10 +2394,10 @@
     function getCsrfToken() {
         return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || "{{ csrf_token() }}";
     }
-    const CURRENT_USER_NAME = {!! json_encode($userName) !!};
-    const CURRENT_USER_INITIALS = {!! json_encode($initials) !!};
-    const CURRENT_USER_ROLE = {!! json_encode($userRole) !!};
-    const CURRENT_USER_ROLE_LABEL = {!! json_encode($userRoleLabel) !!};
+    const CURRENT_USER_NAME = @json($userName);
+    const CURRENT_USER_INITIALS = @json($initials);
+    const CURRENT_USER_ROLE = @json($userRole);
+    const CURRENT_USER_ROLE_LABEL = @json($userRoleLabel);
     const CURRENT_DUES_RATE = {{ $duesRate }};
     let chatbotIsOpen = false;
     let chatbotIsSending = false;
@@ -2469,16 +2469,33 @@
         }
     }
 
+    function isSafeImageModalUrl(url) {
+        if (typeof url !== 'string') return false;
+        const trimmed = url.trim();
+        if (!trimmed || /[\x00-\x1F\x7F\s<>"]/.test(trimmed)) return false;
+        return /^\/(?!\/)/.test(trimmed)
+            || /^https?:\/\//i.test(trimmed)
+            || /^blob:/i.test(trimmed)
+            || /^data:image\/(?:jpeg|jpg|png|webp);base64,[a-z0-9+/=]+$/i.test(trimmed);
+    }
+
+    function isSafeChatLinkUrl(url) {
+        if (typeof url !== 'string') return false;
+        const trimmed = url.trim();
+        if (!trimmed || /[\x00-\x1F\x7F\s<>"'`]/.test(trimmed)) return false;
+        return /^\/(?!\/)/.test(trimmed) || /^https?:\/\//i.test(trimmed);
+    }
+
     // Modal lightbox gambar bukti transaksi
     window.openChatbotImageModal = function(src, caption) {
-        if (!src) return;
+        if (!isSafeImageModalUrl(src)) return;
         const modal = document.getElementById('chatbot-image-modal');
         const img = document.getElementById('chatbot-image-modal-img');
         const cap = document.getElementById('chatbot-image-modal-caption');
         if (!modal || !img) return;
-        img.src = src;
+        img.src = src.trim();
         if (cap) {
-            cap.innerText = caption || 'Pratinjau Foto Berkas';
+            cap.textContent = caption || 'Pratinjau Foto Berkas';
         }
         modal.style.display = 'flex';
         document.body.style.overflow = 'hidden';
@@ -2752,9 +2769,13 @@
     }
 
     function escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
+        if (text === null || text === undefined) return '';
+        return String(text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function cleanMarkdownTables(rawText) {
@@ -2836,13 +2857,21 @@
         // 8. Inline code: `text`
         html = html.replace(/`(.*?)`/g, '<code>$1</code>');
 
-        // 8.5. Markdown Links & Download Buttons: [text](url)
+        // 8.5. Markdown Links & Download Buttons: [text](url) dengan whitelist skema URL aman
         html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function(match, linkText, linkUrl) {
-            let cleanUrl = linkUrl.replace(/&amp;/g, '&');
-            if (cleanUrl.indexOf('export-excel') !== -1 || cleanUrl.indexOf('export') !== -1) {
-                return `<a href="${cleanUrl}" target="_blank" class="chatbot-excel-download-btn"><svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg> ${linkText}</a>`;
+            const decodedUrl = linkUrl
+                .replace(/&amp;/g, '&')
+                .replace(/&quot;/g, '"')
+                .replace(/&#39;/g, "'")
+                .trim();
+            if (!isSafeChatLinkUrl(decodedUrl)) {
+                return linkText;
             }
-            return `<a href="${cleanUrl}" target="_blank" rel="noopener noreferrer" style="color:#2563eb; text-decoration:underline; font-weight:600;">${linkText}</a>`;
+            const safeHref = escapeHtml(decodedUrl);
+            if (decodedUrl.indexOf('export-excel') !== -1 || decodedUrl.indexOf('export') !== -1) {
+                return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="chatbot-excel-download-btn"><svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg> ${linkText}</a>`;
+            }
+            return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" style="color:#2563eb; text-decoration:underline; font-weight:600;">${linkText}</a>`;
         });
 
         // 9. Unordered lists: baris diawali - atau •
@@ -3687,7 +3716,7 @@
 
         const confClass = draft.confidence === 'high' ? 'is-high' : 'is-warn';
         const confLabel = draft.confidence === 'high' ? 'Akurasi Tinggi' : (draft.confidence === 'medium' ? 'Periksa Angka' : 'Verifikasi Ketat');
-        const sourceLabel = draft.source === 'chatbot_lens' ? 'Gemini Vision Lens' : (draft.ai_model && draft.ai_model.indexOf('gemini') !== -1 ? 'Gemini Vision' : 'Parser Berkas');
+        const sourceLabel = draft.source === 'chatbot_lens' ? 'Pemindai Kamera' : (draft.is_image ? 'Verifikasi Dokumen' : 'Analisis Berkas');
 
         let warningsHtml = '';
         if (Array.isArray(draft.warnings) && draft.warnings.length > 0) {
@@ -3710,7 +3739,7 @@
         if (auditTags.length > 0 || (vc.analysis_summary && vc.analysis_summary.trim() !== '')) {
             auditHtml = `
                 <div style="margin:6px 0 8px; padding:7px 9px; border-radius:8px; background:#f8fafc; border:1px solid #cbd5e1; font-size:10.5px; color:#334155; line-height:1.45;">
-                    <div style="font-weight:700; color:#0f172a; margin-bottom:2px;">Validasi Gemini: ${escapeHtml(auditTags.join(' · ') || 'Terverifikasi')}</div>
+                    <div style="font-weight:700; color:#0f172a; margin-bottom:2px;">Hasil Verifikasi: ${escapeHtml(auditTags.join(' · ') || 'Terverifikasi')}</div>
                     ${vc.analysis_summary ? '<div>' + escapeHtml(vc.analysis_summary) + '</div>' : ''}
                 </div>
             `;
@@ -3720,7 +3749,7 @@
         if (draft.preview_url) {
             previewRowHtml = `
                 <div class="chatbot-draft-preview-row">
-                    <button type="button" class="chatbot-draft-thumb-btn" onclick="openChatbotImageModal('${escapeHtml(draft.preview_url)}', '${escapeHtml(draft.original_name || 'Pratinjau Dokumen')}')" aria-label="Perbesar pratinjau dokumen">
+                    <button type="button" class="chatbot-draft-thumb-btn" data-preview-url="${escapeHtml(draft.preview_url)}" data-preview-caption="${escapeHtml(draft.original_name || 'Pratinjau Dokumen')}" onclick="openChatbotImageModal(this.dataset.previewUrl, this.dataset.previewCaption)" aria-label="Perbesar pratinjau dokumen">
                         <img src="${escapeHtml(draft.preview_url)}" alt="Pratinjau dokumen terunggah" width="72" height="54">
                     </button>
                     <div style="min-width:0; flex:1; font-size:11px; color:#334155;">
@@ -3758,10 +3787,10 @@
                         ${warningsHtml}
                         ${bodyHtml}
                         <div class="chatbot-draft-actions">
-                            <button type="button" class="chatbot-draft-confirm-btn" id="draft-confirm-btn-${escapeHtml(draft.draft_id)}" ${confirmDisabled} onclick="confirmChatbotDocumentDraft('${escapeHtml(draft.draft_id)}', this)">
+                            <button type="button" class="chatbot-draft-confirm-btn" id="draft-confirm-btn-${escapeHtml(draft.draft_id)}" ${confirmDisabled} data-draft-id="${escapeHtml(draft.draft_id)}" onclick="confirmChatbotDocumentDraft(this.dataset.draftId, this)">
                                 ${escapeHtml(confirmText)}
                             </button>
-                            <button type="button" class="chatbot-draft-cancel-btn" onclick="cancelChatbotDocumentDraft('${escapeHtml(draft.draft_id)}', this)">
+                            <button type="button" class="chatbot-draft-cancel-btn" data-draft-id="${escapeHtml(draft.draft_id)}" onclick="cancelChatbotDocumentDraft(this.dataset.draftId, this)">
                                 Batalkan
                             </button>
                         </div>
@@ -4147,7 +4176,7 @@
         });
     })();
 
-    // Google Lens style live camera scanner
+    // Pemindai kamera dokumen langsung
     function setLensStatus(message) {
         const el = document.getElementById('lens-status-bar');
         if (el) el.textContent = message;
@@ -4349,7 +4378,7 @@
                 setLensStatus('Kamera masih bergerak, tahan stabil sebentar...');
                 return;
             }
-            sendLensFrameToGemini('auto');
+            sendLensFrameToValidator('auto');
         }, 3500);
     };
 
@@ -4358,7 +4387,7 @@
             pickFileFromLensFallback();
             return;
         }
-        sendLensFrameToGemini('manual');
+        sendLensFrameToValidator('manual');
     };
 
     function snapshotLensVideoDataUrl(mode) {
@@ -4377,7 +4406,7 @@
         return canvas.toDataURL('image/jpeg', quality);
     }
 
-    async function sendLensFrameToGemini(mode) {
+    async function sendLensFrameToValidator(mode) {
         if (lensRequestBusy) return;
         const dataUrl = snapshotLensVideoDataUrl(mode);
         if (!dataUrl) {
@@ -4390,7 +4419,7 @@
         const reticle = document.getElementById('lens-reticle');
         if (captureBtn) captureBtn.disabled = true;
         if (reticle) reticle.classList.add('is-scanning');
-        setLensStatus('Gemini Vision sedang memvalidasi dan membaca dokumen...');
+        setLensStatus('Memverifikasi dan membaca dokumen...');
 
         try {
             const note = document.getElementById('lens-note-input')?.value.trim() || '';
@@ -4456,7 +4485,7 @@
             frozenImg.style.display = 'block';
         }
         if (reticle) reticle.classList.remove('is-scanning');
-        setLensStatus('Dokumen tervalidasi oleh Gemini Vision');
+        setLensStatus('Dokumen berhasil diverifikasi');
 
         if (chipsEl) {
             const highlights = Array.isArray(draft.lens_highlights) && draft.lens_highlights.length > 0

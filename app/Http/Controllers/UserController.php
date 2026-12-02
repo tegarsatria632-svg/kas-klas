@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Models\KasTransaction;
 use App\Models\AuditLog;
 use App\Services\AcademicService;
+use App\Services\InputSecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -17,8 +18,31 @@ class UserController extends Controller
 {
     public function index(Request $request)
     {
-        $selectedSemester = $request->get('semester');
-        $selectedStatus = $request->get('status_akademik');
+        $rawSemester = $request->query('semester');
+        $selectedSemester = in_array($rawSemester, AcademicService::SEMESTERS, true) ? $rawSemester : null;
+
+        $rawStatus = $request->query('status_akademik');
+        $selectedStatus = in_array($rawStatus, ['Aktif', 'Lulus / Alumni'], true) ? $rawStatus : null;
+
+        $rawSearch = $request->query('q');
+        $searchResult = InputSecurityService::sanitizeSearchQuery(is_string($rawSearch) ? $rawSearch : null, 60);
+        $searchQuery = $searchResult['query'];
+        $searchBlockedMessage = null;
+
+        if ($searchResult['blocked']) {
+            AuditLog::record(
+                'search_payload_diblokir',
+                'Pencarian akun diblokir karena pola tidak aman: ' . InputSecurityService::safeAuditSnippet((string) $rawSearch),
+                auth()->user(),
+                'web_search',
+                [
+                    'field' => 'admin_users_q',
+                    'reason' => $searchResult['reason'],
+                    'ip' => $request->ip(),
+                ]
+            );
+            $searchBlockedMessage = 'Kata kunci pencarian ditolak karena mengandung karakter atau pola skrip yang tidak diizinkan.';
+        }
 
         $query = User::orderBy('role')->orderBy('semester')->orderBy('name');
 
@@ -30,7 +54,24 @@ class UserController extends Controller
             $query->where('status_akademik', $selectedStatus);
         }
 
-        $users = $query->paginate(20)->withQueryString();
+        if ($searchQuery !== '') {
+            $likePattern = '%' . $searchResult['escaped_like'] . '%';
+            $query->where(function ($sub) use ($likePattern) {
+                $sub->whereRaw("LOWER(name) LIKE ? ESCAPE '!'", [$likePattern])
+                    ->orWhereRaw("LOWER(npm) LIKE ? ESCAPE '!'", [$likePattern])
+                    ->orWhereRaw("LOWER(email) LIKE ? ESCAPE '!'", [$likePattern]);
+            });
+        }
+
+        $paginationParams = array_filter([
+            'semester' => $selectedSemester,
+            'status_akademik' => $selectedStatus,
+            'q' => $searchQuery !== '' ? $searchQuery : null,
+        ], function ($v) {
+            return $v !== null && $v !== '';
+        });
+
+        $users = $query->paginate(20)->appends($paginationParams);
         $semesters = AcademicService::SEMESTERS;
         $activeClassSemester = AcademicService::getActiveSemester();
 
@@ -47,7 +88,9 @@ class UserController extends Controller
             'activeStudentsCount',
             'alumniStudentsCount',
             'selectedSemester',
-            'selectedStatus'
+            'selectedStatus',
+            'searchQuery',
+            'searchBlockedMessage'
         ));
     }
 
@@ -79,8 +122,34 @@ class UserController extends Controller
             return back()->withErrors($validator)->withInput()->with('error_modal', 'user');
         }
 
-        // Proteksi Akun Ganda: Cek apakah nama lengkap yang persis sama sudah terdaftar dalam sistem
         $nameTrimmed = trim((string) $request->name);
+        $npmTrimmed = trim((string) $request->npm);
+        $tahunAjaranInput = $request->input('tahun_ajaran');
+
+        if (
+            InputSecurityService::hasUnsafeMarkup($nameTrimmed)
+            || InputSecurityService::hasUnsafeMarkup($npmTrimmed)
+            || InputSecurityService::hasUnsafeMarkup(is_string($tahunAjaranInput) ? $tahunAjaranInput : null)
+        ) {
+            AuditLog::record(
+                'input_payload_diblokir',
+                'Pendaftaran akun ditolak karena mengandung karakter atau pola skrip tidak aman.',
+                auth()->user(),
+                'web_form',
+                [
+                    'action' => 'store_user',
+                    'name_snippet' => InputSecurityService::safeAuditSnippet($nameTrimmed, 80),
+                    'npm_snippet' => InputSecurityService::safeAuditSnippet($npmTrimmed, 40),
+                    'ip' => $request->ip(),
+                ]
+            );
+
+            return back()
+                ->withErrors(['name' => 'Nama, NPM, atau tahun ajaran mengandung karakter atau pola skrip yang tidak diizinkan.'])
+                ->with('error_modal', 'user');
+        }
+
+        // Proteksi Akun Ganda: Cek apakah nama lengkap yang persis sama sudah terdaftar dalam sistem
         $existingUserByName = User::whereRaw('LOWER(TRIM(name)) = ?', [strtolower($nameTrimmed)])->first();
         if ($existingUserByName) {
             return back()
@@ -142,6 +211,27 @@ class UserController extends Controller
 
         $nameTrimmed = trim((string) $request->input('edit_name'));
         $npmTrimmed = trim((string) $request->input('edit_npm'));
+
+        if (InputSecurityService::hasUnsafeMarkup($nameTrimmed) || InputSecurityService::hasUnsafeMarkup($npmTrimmed)) {
+            AuditLog::record(
+                'input_payload_diblokir',
+                'Perubahan identitas akun ditolak karena mengandung karakter atau pola skrip tidak aman.',
+                auth()->user(),
+                'web_form',
+                [
+                    'action' => 'update_identity',
+                    'target_user_id' => $user->id,
+                    'name_snippet' => InputSecurityService::safeAuditSnippet($nameTrimmed, 80),
+                    'npm_snippet' => InputSecurityService::safeAuditSnippet($npmTrimmed, 40),
+                    'ip' => $request->ip(),
+                ]
+            );
+
+            return back()
+                ->withErrors(['edit_name' => 'Nama atau NPM mengandung karakter atau pola skrip yang tidak diizinkan.'])
+                ->with('error_modal', 'edit_identity')
+                ->with('error_edit_user_id', $user->id);
+        }
 
         $existingByName = User::where('id', '!=', $user->id)
             ->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($nameTrimmed)])

@@ -64,35 +64,69 @@
             </div>
         </form>
 
-        <!-- Filter Bar Semester & Status Akademik -->
-        <div class="pt-3 border-t border-slate-200/70 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 flex-wrap">
-            <span class="text-xs font-semibold text-slate-600">Filter Data:</span>
-            <form method="GET" action="{{ route('admin.users.index') }}" class="flex items-center gap-2 flex-wrap flex-1">
-                <select name="semester" onchange="this.form.submit()" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-medium text-slate-700 focus:ring-2 focus:ring-slate-900">
-                    <option value="">Semua Semester (1-8)</option>
-                    @foreach($semesters as $sem)
-                        <option value="{{ $sem }}" {{ $selectedSemester === $sem ? 'selected' : '' }}>{{ $sem }}</option>
-                    @endforeach
-                </select>
+        <!-- Pencarian & Filter Semester / Status Akademik -->
+        <div class="pt-3 border-t border-slate-200/70 space-y-2.5">
+            <form method="GET" action="{{ route('admin.users.index') }}" class="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
+                <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 min-w-0">
+                    <label for="users-search-input" class="text-xs font-semibold text-slate-700 shrink-0">Cari Akun:</label>
+                    <div class="flex items-stretch gap-2 flex-1 min-w-0" style="max-width:420px;">
+                        <input type="search"
+                               id="users-search-input"
+                               name="q"
+                               maxlength="60"
+                               autocomplete="off"
+                               value="{{ $searchQuery ?? '' }}"
+                               placeholder="Ketik nama, NPM, atau email..."
+                               style="min-height:44px;"
+                               class="w-full min-w-0 text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-900 focus:ring-2 focus:ring-slate-900">
+                        <button type="submit"
+                                style="min-height:44px;"
+                                class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition shrink-0">
+                            Cari
+                        </button>
+                    </div>
+                </div>
 
-                <select name="status_akademik" onchange="this.form.submit()" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-medium text-slate-700 focus:ring-2 focus:ring-slate-900">
-                    <option value="">Semua Status Akademik</option>
-                    <option value="Aktif" {{ $selectedStatus === 'Aktif' ? 'selected' : '' }}>Mahasiswa Aktif</option>
-                    <option value="Lulus / Alumni" {{ $selectedStatus === 'Lulus / Alumni' ? 'selected' : '' }}>Lulus / Alumni</option>
-                </select>
+                <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-wrap">
+                    <select name="semester" aria-label="Filter Semester" onchange="this.form.submit()" style="min-height:44px;" class="text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-medium text-slate-700 focus:ring-2 focus:ring-slate-900">
+                        <option value="">Semua Semester (1-8)</option>
+                        @foreach($semesters as $sem)
+                            <option value="{{ $sem }}" {{ $selectedSemester === $sem ? 'selected' : '' }}>{{ $sem }}</option>
+                        @endforeach
+                    </select>
 
-                @if($selectedSemester || $selectedStatus)
-                    <a href="{{ route('admin.users.index') }}" class="text-xs text-rose-600 hover:underline font-semibold ml-1">Reset Filter</a>
-                @endif
+                    <select name="status_akademik" aria-label="Filter Status Akademik" onchange="this.form.submit()" style="min-height:44px;" class="text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-medium text-slate-700 focus:ring-2 focus:ring-slate-900">
+                        <option value="">Semua Status Akademik</option>
+                        <option value="Aktif" {{ $selectedStatus === 'Aktif' ? 'selected' : '' }}>Mahasiswa Aktif</option>
+                        <option value="Lulus / Alumni" {{ $selectedStatus === 'Lulus / Alumni' ? 'selected' : '' }}>Lulus / Alumni</option>
+                    </select>
+
+                    @if($selectedSemester || $selectedStatus || !empty($searchQuery))
+                        <a href="{{ route('admin.users.index') }}" style="min-height:44px;" class="inline-flex items-center justify-center px-3 text-xs text-rose-700 hover:underline font-semibold">Reset Filter</a>
+                    @endif
+                </div>
             </form>
+
+            @if(!empty($searchBlockedMessage))
+                <div role="alert" class="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-lg">
+                    <strong class="font-bold text-rose-900">Pencarian diblokir:</strong> {{ $searchBlockedMessage }}
+                </div>
+            @endif
         </div>
     </section>
 
     <!-- Daftar Akun Pengguna (Flat Section) -->
     <section class="space-y-3">
-        <div>
-            <h3 class="text-xs font-bold text-slate-900 uppercase tracking-wider">Daftar Akun Pengguna</h3>
-            <p class="text-[11px] text-slate-500 mt-0.5">Kelola nama, NPM, peran, reset password, dan status akademik akun</p>
+        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-1">
+            <div>
+                <h3 class="text-xs font-bold text-slate-900 uppercase tracking-wider">Daftar Akun Pengguna</h3>
+                <p class="text-[11px] text-slate-500 mt-0.5">Kelola nama, NPM, peran, reset password, dan status akademik akun</p>
+            </div>
+            @if(!empty($searchQuery))
+                <p class="text-xs text-slate-700 font-medium">
+                    Menampilkan <strong class="font-mono tabular-nums text-slate-900">{{ $users->total() }}</strong> akun untuk kata kunci "<span class="font-semibold text-slate-900">{{ $searchQuery }}</span>"
+                </p>
+            @endif
         </div>
 
         <!-- Tampilan Daftar Ringkas Mobile -->
@@ -109,7 +143,12 @@
                     <form method="POST" action="{{ route('admin.users.updateRole', $u) }}" class="inline-block shrink-0">
                         @csrf
                         @method('PATCH')
-                        <select name="role" onchange="if(confirm('Apakah Anda yakin ingin mengubah peran pengguna {{ addslashes($u->name) }} menjadi ' + this.options[this.selectedIndex].text + '?')) { this.form.submit(); } else { this.value = '{{ $u->role }}'; }" class="text-xs border border-slate-300 rounded-md px-2 py-1 font-semibold bg-white
+                        <select name="role"
+                                data-user-name="{{ $u->name }}"
+                                data-current-role="{{ $u->role }}"
+                                onchange="handleRoleChange(this)"
+                                aria-label="Ubah peran {{ $u->name }}"
+                                class="text-xs border border-slate-300 rounded-md px-2 py-1 font-semibold bg-white
                             @if($u->role === 'admin') text-purple-700
                             @elseif($u->role === 'bendahara') text-emerald-700
                             @elseif($u->role === 'ketua') text-sky-700
@@ -124,26 +163,41 @@
 
                 <!-- Tombol Tindakan Mobile (Flat Inline Links) -->
                 <div class="flex flex-wrap items-center gap-3 pt-1 text-xs">
-                    <button type="button" onclick="openEditIdentityModal({{ json_encode(['id' => $u->id, 'name' => $u->name, 'npm' => $u->npm]) }})"
+                    <button type="button"
+                            data-user-id="{{ $u->id }}"
+                            data-user-name="{{ $u->name }}"
+                            data-user-npm="{{ $u->npm }}"
+                            onclick="openEditIdentityModalFromBtn(this)"
                             style="min-height:44px;"
                             class="inline-flex items-center text-blue-700 hover:text-blue-900 hover:underline font-semibold py-1">
                         Edit Nama/NPM
                     </button>
-                    <button type="button" onclick="openAcademicModal({{ json_encode($u) }})" 
+                    <button type="button"
+                            data-user-id="{{ $u->id }}"
+                            data-user-name="{{ $u->name }}"
+                            data-user-npm="{{ $u->npm }}"
+                            data-user-semester="{{ $u->semester }}"
+                            data-user-status="{{ $u->status_akademik ?? 'Aktif' }}"
+                            data-user-tahun="{{ $u->tahun_ajaran ?? '2024/2025' }}"
+                            onclick="openAcademicModalFromBtn(this)"
                             style="min-height:44px;"
                             class="inline-flex items-center text-slate-700 hover:text-slate-900 hover:underline font-semibold py-1">
                         Akademik
                     </button>
                     @if($u->id !== auth()->id())
-                    <button type="button" onclick="openResetModal('{{ $u->id }}', '{{ addslashes($u->name) }}', '{{ $u->npm }}')" 
+                    <button type="button"
+                            data-user-id="{{ $u->id }}"
+                            data-user-name="{{ $u->name }}"
+                            data-user-npm="{{ $u->npm }}"
+                            onclick="openResetModalFromBtn(this)"
                             style="min-height:44px;"
                             class="inline-flex items-center text-slate-700 hover:text-slate-900 hover:underline font-semibold py-1">
                         Reset Sandi
                     </button>
-                    <form method="POST" action="{{ route('admin.users.destroy', $u) }}" class="inline ml-auto" onsubmit="return confirm('PERINGATAN: Apakah Anda yakin ingin menghapus akun pengguna \'{{ addslashes($u->name) }}\' secara permanen dari sistem?')">
+                    <form method="POST" action="{{ route('admin.users.destroy', $u) }}" data-user-name="{{ $u->name }}" class="inline ml-auto" onsubmit="return confirmDeleteUserForm(this)">
                         @csrf
                         @method('DELETE')
-                        <button type="submit" style="min-height:44px;" class="inline-flex items-center text-rose-600 hover:text-rose-800 hover:underline font-semibold py-1">
+                        <button type="submit" style="min-height:44px;" class="inline-flex items-center text-rose-700 hover:text-rose-800 hover:underline font-semibold py-1">
                             Hapus
                         </button>
                     </form>
@@ -152,8 +206,15 @@
             </div>
             @empty
             <div class="p-8 text-center text-slate-600">
-                <p class="text-sm font-semibold text-slate-800">Tidak ada pengguna yang cocok dengan kriteria filter.</p>
+                <p class="text-sm font-semibold text-slate-800">Tidak ada pengguna yang cocok dengan kriteria pencarian atau filter.</p>
                 <p class="text-xs text-slate-600 mt-1">Coba sesuaikan kata kunci atau reset filter.</p>
+                @if($selectedSemester || $selectedStatus || !empty($searchQuery))
+                <div class="mt-4 flex items-center justify-center">
+                    <a href="{{ route('admin.users.index') }}" style="min-height:44px;" class="inline-flex items-center px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg border border-slate-300 transition">
+                        Reset Filter &amp; Tampilkan Semua
+                    </a>
+                </div>
+                @endif
             </div>
             @endforelse
         </div>
@@ -183,7 +244,12 @@
                                 <form method="POST" action="{{ route('admin.users.updateRole', $u) }}" class="inline-block">
                                     @csrf
                                     @method('PATCH')
-                                    <select name="role" onchange="if(confirm('Apakah Anda yakin ingin mengubah peran pengguna {{ addslashes($u->name) }} menjadi ' + this.options[this.selectedIndex].text + '?')) { this.form.submit(); } else { this.value = '{{ $u->role }}'; }" class="text-xs border border-slate-300 rounded-md px-2 py-0.5 font-semibold bg-white
+                                    <select name="role"
+                                            data-user-name="{{ $u->name }}"
+                                            data-current-role="{{ $u->role }}"
+                                            onchange="handleRoleChange(this)"
+                                            aria-label="Ubah peran {{ $u->name }}"
+                                            class="text-xs border border-slate-300 rounded-md px-2 py-0.5 font-semibold bg-white
                                         @if($u->role === 'admin') text-purple-700
                                         @elseif($u->role === 'bendahara') text-emerald-700
                                         @elseif($u->role === 'ketua') text-sky-700
@@ -205,23 +271,38 @@
                             </td>
                             <td class="px-4 py-3 text-right">
                                 <div class="flex items-center justify-end gap-3 whitespace-nowrap">
-                                    <button type="button" onclick="openEditIdentityModal({{ json_encode(['id' => $u->id, 'name' => $u->name, 'npm' => $u->npm]) }})"
+                                    <button type="button"
+                                            data-user-id="{{ $u->id }}"
+                                            data-user-name="{{ $u->name }}"
+                                            data-user-npm="{{ $u->npm }}"
+                                            onclick="openEditIdentityModalFromBtn(this)"
                                             class="text-blue-700 hover:text-blue-900 hover:underline text-[11px] font-semibold transition">
                                         Edit Nama/NPM
                                     </button>
-                                    <button type="button" onclick="openAcademicModal({{ json_encode($u) }})" 
+                                    <button type="button"
+                                            data-user-id="{{ $u->id }}"
+                                            data-user-name="{{ $u->name }}"
+                                            data-user-npm="{{ $u->npm }}"
+                                            data-user-semester="{{ $u->semester }}"
+                                            data-user-status="{{ $u->status_akademik ?? 'Aktif' }}"
+                                            data-user-tahun="{{ $u->tahun_ajaran ?? '2024/2025' }}"
+                                            onclick="openAcademicModalFromBtn(this)"
                                             class="text-slate-700 hover:text-slate-900 hover:underline text-[11px] font-semibold transition">
                                         Akademik
                                     </button>
                                     @if($u->id !== auth()->id())
-                                    <button type="button" onclick="openResetModal('{{ $u->id }}', '{{ addslashes($u->name) }}', '{{ $u->npm }}')" 
+                                    <button type="button"
+                                            data-user-id="{{ $u->id }}"
+                                            data-user-name="{{ $u->name }}"
+                                            data-user-npm="{{ $u->npm }}"
+                                            onclick="openResetModalFromBtn(this)"
                                             class="text-slate-700 hover:text-slate-900 hover:underline text-[11px] font-semibold transition">
                                         Sandi
                                     </button>
-                                    <form method="POST" action="{{ route('admin.users.destroy', $u) }}" class="inline" onsubmit="return confirm('PERINGATAN: Apakah Anda yakin ingin menghapus akun pengguna \'{{ addslashes($u->name) }}\' secara permanen dari sistem?')">
+                                    <form method="POST" action="{{ route('admin.users.destroy', $u) }}" data-user-name="{{ $u->name }}" class="inline" onsubmit="return confirmDeleteUserForm(this)">
                                         @csrf
                                         @method('DELETE')
-                                        <button type="submit" class="text-rose-600 hover:text-rose-800 hover:underline text-[11px] font-semibold transition">
+                                        <button type="submit" class="text-rose-700 hover:text-rose-800 hover:underline text-[11px] font-semibold transition">
                                             Hapus
                                         </button>
                                     </form>
@@ -602,12 +683,51 @@
         }, 50);
     }
 
+    function handleRoleChange(selectEl) {
+        const userName = selectEl.dataset.userName || '';
+        const prevRole = selectEl.dataset.currentRole || '';
+        const selectedLabel = selectEl.options[selectEl.selectedIndex] ? selectEl.options[selectEl.selectedIndex].text : '';
+        if (confirm('Apakah Anda yakin ingin mengubah peran pengguna ' + userName + ' menjadi ' + selectedLabel + '?')) {
+            selectEl.form.submit();
+        } else {
+            selectEl.value = prevRole;
+        }
+    }
+
+    function confirmDeleteUserForm(formEl) {
+        const userName = formEl.dataset.userName || '';
+        return confirm("PERINGATAN: Apakah Anda yakin ingin menghapus akun pengguna '" + userName + "' secara permanen dari sistem?");
+    }
+
+    function openResetModalFromBtn(btn) {
+        openResetModal(btn.dataset.userId || '', btn.dataset.userName || '', btn.dataset.userNpm || '');
+    }
+
+    function openEditIdentityModalFromBtn(btn) {
+        openEditIdentityModal({
+            id: btn.dataset.userId || '',
+            name: btn.dataset.userName || '',
+            npm: btn.dataset.userNpm || ''
+        });
+    }
+
+    function openAcademicModalFromBtn(btn) {
+        openAcademicModal({
+            id: btn.dataset.userId || '',
+            name: btn.dataset.userName || '',
+            npm: btn.dataset.userNpm || '',
+            semester: btn.dataset.userSemester || 'Semester 1',
+            status_akademik: btn.dataset.userStatus || 'Aktif',
+            tahun_ajaran: btn.dataset.userTahun || '2024/2025'
+        });
+    }
+
     function openResetModal(userId, userName, userNpm) {
-        document.getElementById('reset-user-name').innerText = 'Setel ulang sandi untuk ' + userName + ' (' + userNpm + ')';
+        document.getElementById('reset-user-name').textContent = 'Setel ulang sandi untuk ' + userName + ' (' + userNpm + ')';
         const form = document.getElementById('form-reset');
         if (form) {
             form.reset();
-            form.action = '/admin/users/' + userId + '/reset-password';
+            form.action = '/admin/users/' + encodeURIComponent(userId) + '/reset-password';
         }
         const pwdEl = document.getElementById('reset-new-password');
         if (pwdEl) pwdEl.value = '';
@@ -619,7 +739,7 @@
     function openEditIdentityModal(u) {
         const form = document.getElementById('form-edit-identity');
         if (form) {
-            form.action = '/admin/users/' + u.id + '/identity';
+            form.action = '/admin/users/' + encodeURIComponent(u.id) + '/identity';
         }
         const nameEl = document.getElementById('edit-identity-name');
         const npmEl = document.getElementById('edit-identity-npm');
@@ -644,7 +764,7 @@
     }
 
     function openAcademicModal(u) {
-        document.getElementById('form-academic').action = '/admin/users/' + u.id + '/academic';
+        document.getElementById('form-academic').action = '/admin/users/' + encodeURIComponent(u.id) + '/academic';
         document.getElementById('academic-user-name').textContent = u.name;
         document.getElementById('academic-user-npm').textContent = 'NPM: ' + u.npm;
         document.getElementById('academic-semester-select').value = u.semester || 'Semester 1';

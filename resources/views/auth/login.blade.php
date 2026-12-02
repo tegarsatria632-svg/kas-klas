@@ -135,9 +135,11 @@
                            name="npm" 
                            value="{{ old('npm') }}" 
                            required 
+                           maxlength="100"
                            autofocus 
                            autocomplete="username"
                            placeholder="Masukkan NPM atau nama akun Anda" 
+                           style="min-height:44px;"
                            class="w-full px-3.5 py-2.5 text-xs bg-white border {{ $errors->has('npm') ? 'border-rose-400 ring-2 ring-rose-100 bg-rose-50/20' : 'border-slate-300 focus:border-slate-900 focus:ring-slate-900/10' }} rounded-xl text-slate-900 focus:outline-none focus:ring-2 transition">
                     
                     @error('npm')
@@ -159,12 +161,15 @@
                                id="password" 
                                name="password" 
                                required 
+                               maxlength="128"
                                autocomplete="current-password"
                                placeholder="Masukkan kata sandi akun Anda" 
+                               style="min-height:44px;"
                                class="w-full px-3.5 py-2.5 pr-12 text-xs bg-white border {{ $errors->has('password') ? 'border-rose-400 ring-2 ring-rose-100 bg-rose-50/20' : 'border-slate-300 focus:border-slate-900 focus:ring-slate-900/10' }} rounded-xl text-slate-900 focus:outline-none focus:ring-2 transition">
                         <button type="button" 
                                 onclick="togglePasswordVisibility()" 
-                                class="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-500 hover:text-slate-900 focus:outline-none cursor-pointer transition-colors"
+                                style="min-width:44px; min-height:44px;"
+                                class="absolute inset-y-0 right-0 flex items-center justify-center text-slate-500 hover:text-slate-900 focus:outline-none cursor-pointer transition-colors"
                                 id="btn-toggle-password"
                                 title="Tampilkan kata sandi"
                                 aria-label="Tampilkan kata sandi"
@@ -188,7 +193,8 @@
                 <div class="pt-1">
                     <button type="submit" 
                             id="btn-login-submit"
-                            class="w-full min-h-[44px] py-2.5 px-4 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center justify-center gap-2 cursor-pointer">
+                            style="min-height:44px;"
+                            class="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center justify-center gap-2 cursor-pointer">
                         <span>Masuk ke Sistem</span>
                     </button>
                 </div>

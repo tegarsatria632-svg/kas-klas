@@ -25,6 +25,9 @@
         <!-- Toolbar Aksi & Filter Periode -->
         <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-wrap">
             <form method="GET" action="{{ route('kas.index') }}" class="flex items-center gap-1.5 flex-wrap">
+                @if(!empty($searchQuery))
+                    <input type="hidden" name="q" value="{{ $searchQuery }}">
+                @endif
                 <select name="semester" onchange="this.form.submit()" class="text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-medium text-slate-800 shadow-2xs focus:ring-2 focus:ring-slate-900" aria-label="Pilih Semester">
                     @foreach($semesters as $sem)
                         <option value="{{ $sem }}" {{ $selectedSemester === $sem ? 'selected' : '' }}>
@@ -76,7 +79,7 @@
 
     <!-- MATRIKS IURAN MINGGUAN (MINGGU 1 S/D 4) -->
     <section class="pt-4 border-t border-slate-200 space-y-3.5">
-        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+        <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
             <div>
                 <div class="flex items-center gap-2 flex-wrap">
                     <h2 class="text-xs font-bold text-slate-900 uppercase tracking-wide">
@@ -100,7 +103,50 @@
                     {{ $selectedSemester }} (Kelas {{ $kelasLabel }}) &bull; Lunas: <strong class="text-emerald-700 font-mono tabular-nums">{{ $totalPaidStudentsInPeriod }}</strong> mhs &bull; Belum Lunas: <strong class="text-rose-700 font-mono tabular-nums">{{ $totalUnpaidStudentsInPeriod }}</strong> mhs
                 </p>
             </div>
+
+            <!-- Pencarian Mahasiswa di Buku Kas -->
+            <form method="GET" action="{{ route('kas.index') }}" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
+                <input type="hidden" name="semester" value="{{ $selectedSemester }}">
+                <input type="hidden" name="month" value="{{ $selectedMonth }}">
+                <input type="hidden" name="year" value="{{ $selectedYear }}">
+                <label for="kas-search-input" class="text-xs font-semibold text-slate-700 shrink-0">Cari Mahasiswa:</label>
+                <div class="flex items-stretch gap-2 flex-1 min-w-0" style="max-width:340px;">
+                    <input type="search"
+                           id="kas-search-input"
+                           name="q"
+                           maxlength="60"
+                           autocomplete="off"
+                           value="{{ $searchQuery ?? '' }}"
+                           placeholder="Ketik nama atau NPM..."
+                           style="min-height:44px;"
+                           class="w-full min-w-0 text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-900 focus:ring-2 focus:ring-slate-900">
+                    <button type="submit"
+                            style="min-height:44px;"
+                            class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition shrink-0">
+                        Cari
+                    </button>
+                </div>
+                @if(!empty($searchQuery))
+                    <a href="{{ route('kas.index', ['semester' => $selectedSemester, 'month' => $selectedMonth, 'year' => $selectedYear]) }}"
+                       style="min-height:44px;"
+                       class="inline-flex items-center justify-center px-3 text-xs text-rose-700 hover:underline font-semibold shrink-0">
+                        Reset
+                    </a>
+                @endif
+            </form>
         </div>
+
+        @if(!empty($searchBlockedMessage))
+            <div role="alert" class="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-lg">
+                <strong class="font-bold text-rose-900">Pencarian diblokir:</strong> {{ $searchBlockedMessage }}
+            </div>
+        @endif
+
+        @if(!empty($searchQuery))
+            <p class="text-xs text-slate-700 font-medium">
+                Menampilkan <strong class="font-mono tabular-nums text-slate-900">{{ $students->count() }}</strong> dari <strong class="font-mono tabular-nums text-slate-900">{{ $totalAllStudentsInPeriod ?? $students->count() }}</strong> mahasiswa untuk kata kunci "<span class="font-semibold text-slate-900">{{ $searchQuery }}</span>"
+            </p>
+        @endif
 
         <!-- Tampilan Daftar Ringkas Mobile (Flat, 1 Strip Terpadu Per Mahasiswa) -->
         <div class="block md:hidden divide-y divide-slate-200/80 border-y border-slate-200 bg-white -mx-4 sm:mx-0 sm:border sm:rounded-lg">
@@ -150,7 +196,12 @@
                 <!-- Tombol Aksi Bendahara Mobile -->
                 <div class="pt-0.5 flex items-center gap-2">
                     @if($totalPaidCount < 4)
-                    <button type="button" onclick="openPayDuesModal({{ $mhs->id }}, '{{ addslashes($mhs->name) }}', '{{ $mhs->npm }}', {{ json_encode($paidWeeksList) }})" 
+                    <button type="button"
+                            data-user-id="{{ $mhs->id }}"
+                            data-user-name="{{ $mhs->name }}"
+                            data-user-npm="{{ $mhs->npm }}"
+                            data-paid-weeks="{{ implode(',', $paidWeeksList) }}"
+                            onclick="openPayDuesModalFromBtn(this)"
                             class="flex-1 py-1.5 px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition text-center min-h-[38px] flex items-center justify-center">
                         Bayar Iuran
                     </button>
@@ -161,7 +212,12 @@
                     @endif
 
                     @if($totalPaidCount > 0)
-                    <button type="button" onclick="openCancelDuesModal({{ $mhs->id }}, '{{ addslashes($mhs->name) }}', '{{ $mhs->npm }}', {{ json_encode($paidWeeksList) }})" 
+                    <button type="button"
+                            data-user-id="{{ $mhs->id }}"
+                            data-user-name="{{ $mhs->name }}"
+                            data-user-npm="{{ $mhs->npm }}"
+                            data-paid-weeks="{{ implode(',', $paidWeeksList) }}"
+                            onclick="openCancelDuesModalFromBtn(this)"
                             class="py-1.5 px-2.5 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold transition min-h-[38px] flex items-center justify-center">
                         Batal
                     </button>
@@ -171,8 +227,20 @@
             </div>
             @empty
             <div class="p-6 text-center text-slate-600">
-                <p class="text-xs font-semibold text-slate-700">Belum ada mahasiswa terdaftar pada semester ini.</p>
-                <p class="text-[11px] text-slate-600 mt-0.5">Data iuran akan tampil otomatis setelah akun mahasiswa ditambahkan.</p>
+                @if(!empty($searchQuery))
+                    <p class="text-xs font-semibold text-slate-700">Tidak ada mahasiswa yang cocok dengan kata kunci "{{ $searchQuery }}".</p>
+                    <p class="text-[11px] text-slate-600 mt-0.5">Periksa kembali ejaan nama atau NPM, atau tampilkan semua mahasiswa.</p>
+                    <div class="mt-3 flex items-center justify-center">
+                        <a href="{{ route('kas.index', ['semester' => $selectedSemester, 'month' => $selectedMonth, 'year' => $selectedYear]) }}"
+                           style="min-height:44px;"
+                           class="inline-flex items-center px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg border border-slate-300 transition">
+                            Tampilkan Semua Mahasiswa
+                        </a>
+                    </div>
+                @else
+                    <p class="text-xs font-semibold text-slate-700">Belum ada mahasiswa terdaftar pada semester ini.</p>
+                    <p class="text-[11px] text-slate-600 mt-0.5">Data iuran akan tampil otomatis setelah akun mahasiswa ditambahkan.</p>
+                @endif
             </div>
             @endforelse
         </div>
@@ -239,7 +307,12 @@
                             <td class="px-4 py-3 text-center whitespace-nowrap">
                                 <div class="flex items-center justify-center gap-2.5">
                                     @if($totalPaidCount < 4)
-                                    <button onclick="openPayDuesModal({{ $mhs->id }}, '{{ addslashes($mhs->name) }}', '{{ $mhs->npm }}', {{ json_encode($paidWeeksList) }})" 
+                                    <button type="button"
+                                            data-user-id="{{ $mhs->id }}"
+                                            data-user-name="{{ $mhs->name }}"
+                                            data-user-npm="{{ $mhs->npm }}"
+                                            data-paid-weeks="{{ implode(',', $paidWeeksList) }}"
+                                            onclick="openPayDuesModalFromBtn(this)"
                                             class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium rounded-md transition">
                                         Bayar
                                     </button>
@@ -248,7 +321,12 @@
                                     @endif
 
                                     @if($totalPaidCount > 0)
-                                    <button onclick="openCancelDuesModal({{ $mhs->id }}, '{{ addslashes($mhs->name) }}', '{{ $mhs->npm }}', {{ json_encode($paidWeeksList) }})" 
+                                    <button type="button"
+                                            data-user-id="{{ $mhs->id }}"
+                                            data-user-name="{{ $mhs->name }}"
+                                            data-user-npm="{{ $mhs->npm }}"
+                                            data-paid-weeks="{{ implode(',', $paidWeeksList) }}"
+                                            onclick="openCancelDuesModalFromBtn(this)"
                                             class="text-rose-600 hover:text-rose-800 hover:underline text-[11px] font-semibold transition"
                                             title="Batalkan pembayaran minggu tertentu">
                                         Batal
@@ -261,8 +339,20 @@
                         @empty
                         <tr>
                             <td colspan="{{ auth()->user()->role === 'bendahara' ? '8' : '7' }}" class="px-4 py-10 text-center text-slate-600">
-                                <p class="text-xs font-semibold text-slate-700">Belum ada mahasiswa terdaftar pada semester ini.</p>
-                                <p class="text-[11px] text-slate-600 mt-0.5">Data iuran akan tampil otomatis setelah akun mahasiswa ditambahkan.</p>
+                                @if(!empty($searchQuery))
+                                    <p class="text-xs font-semibold text-slate-700">Tidak ada mahasiswa yang cocok dengan kata kunci "{{ $searchQuery }}".</p>
+                                    <p class="text-[11px] text-slate-600 mt-0.5">Periksa kembali ejaan nama atau NPM, atau reset pencarian.</p>
+                                    <div class="mt-3 flex items-center justify-center">
+                                        <a href="{{ route('kas.index', ['semester' => $selectedSemester, 'month' => $selectedMonth, 'year' => $selectedYear]) }}"
+                                           style="min-height:44px;"
+                                           class="inline-flex items-center px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg border border-slate-300 transition">
+                                            Tampilkan Semua Mahasiswa
+                                        </a>
+                                    </div>
+                                @else
+                                    <p class="text-xs font-semibold text-slate-700">Belum ada mahasiswa terdaftar pada semester ini.</p>
+                                    <p class="text-[11px] text-slate-600 mt-0.5">Data iuran akan tampil otomatis setelah akun mahasiswa ditambahkan.</p>
+                                @endif
                             </td>
                         </tr>
                         @endforelse
@@ -654,6 +744,32 @@
 
     let activePaidWeeks = [];
 
+    function parsePaidWeeksDataset(raw) {
+        if (!raw) return [];
+        return String(raw)
+            .split(',')
+            .map(function(v) { return parseInt(v, 10); })
+            .filter(function(n) { return Number.isInteger(n) && n >= 1 && n <= 4; });
+    }
+
+    function openPayDuesModalFromBtn(btn) {
+        openPayDuesModal(
+            btn.dataset.userId || '',
+            btn.dataset.userName || '',
+            btn.dataset.userNpm || '',
+            parsePaidWeeksDataset(btn.dataset.paidWeeks)
+        );
+    }
+
+    function openCancelDuesModalFromBtn(btn) {
+        openCancelDuesModal(
+            btn.dataset.userId || '',
+            btn.dataset.userName || '',
+            btn.dataset.userNpm || '',
+            parsePaidWeeksDataset(btn.dataset.paidWeeks)
+        );
+    }
+
     function openPayDuesModal(userId, name, npm, paidWeeks) {
         document.getElementById('dues-user-id').value = userId;
         document.getElementById('dues-student-name').textContent = name;
@@ -699,12 +815,21 @@
         container.innerHTML = '';
 
         paidWeeks.forEach(function(w) {
+            const weekNum = parseInt(w, 10);
+            if (!Number.isInteger(weekNum) || weekNum < 1 || weekNum > 4) return;
             const div = document.createElement('label');
             div.className = 'flex items-center p-2.5 border border-rose-200 rounded-lg cursor-pointer hover:bg-rose-50 transition text-xs';
-            div.innerHTML = `
-                <input type="radio" name="week_number" value="${w}" required class="text-rose-600 focus:ring-rose-500">
-                <span class="ml-2 font-medium text-slate-800">Batalkan Minggu ke-${w}</span>
-            `;
+            const input = document.createElement('input');
+            input.type = 'radio';
+            input.name = 'week_number';
+            input.value = String(weekNum);
+            input.required = true;
+            input.className = 'text-rose-600 focus:ring-rose-500';
+            const span = document.createElement('span');
+            span.className = 'ml-2 font-medium text-slate-800';
+            span.textContent = 'Batalkan Minggu ke-' + weekNum;
+            div.appendChild(input);
+            div.appendChild(span);
             container.appendChild(div);
         });
 

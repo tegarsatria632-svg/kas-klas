@@ -7,6 +7,7 @@ use App\Models\DuesPayment;
 use App\Models\User;
 use App\Models\AuditLog;
 use App\Services\AcademicService;
+use App\Services\InputSecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -29,33 +30,89 @@ class KasController extends Controller
         $realActiveWeek = AcademicService::getRealActiveWeek();
 
         $selectedMonth = (int) $request->get('month', $realCurrentMonth);
+        if ($selectedMonth < 1 || $selectedMonth > 12) {
+            $selectedMonth = $realCurrentMonth;
+        }
         $selectedYear = (int) $request->get('year', $realCurrentYear);
+        if (!in_array($selectedYear, AcademicService::TAHUN_LIST, true)) {
+            $selectedYear = $realCurrentYear;
+        }
         $duesRate = AcademicService::getDuesRatePerWeek();
         $namaBulan = AcademicService::getNamaBulan($selectedMonth);
         $isCurrentRealMonth = ($selectedMonth === $realCurrentMonth && $selectedYear === $realCurrentYear);
         $weekRanges = AcademicService::getWeekDateRanges($selectedMonth, $selectedYear);
 
+        // Validasi & sanitasi pencarian mahasiswa di Buku Kas
+        $rawSearch = $request->query('q');
+        $searchResult = InputSecurityService::sanitizeSearchQuery(is_string($rawSearch) ? $rawSearch : null, 60);
+        $searchQuery = $searchResult['query'];
+        $searchBlockedMessage = null;
+
+        if ($searchResult['blocked']) {
+            AuditLog::record(
+                'search_payload_diblokir',
+                'Pencarian mahasiswa di Buku Kas diblokir karena pola tidak aman: ' . InputSecurityService::safeAuditSnippet((string) $rawSearch),
+                auth()->user(),
+                'web_search',
+                [
+                    'field' => 'kas_index_q',
+                    'reason' => $searchResult['reason'],
+                    'ip' => $request->ip(),
+                ]
+            );
+            $searchBlockedMessage = 'Kata kunci pencarian ditolak karena mengandung karakter atau pola skrip yang tidak diizinkan.';
+        }
+
         // Fleksibel: Tidak dikunci arsip agar pengguna bebas memilih dan mencatat data
         $isReadOnly = false;
 
         // Mahasiswa & Matriks Iuran Mingguan Bulan Terpilih
-        $students = User::whereIn('role', ['mahasiswa', 'admin', 'ketua', 'bendahara'])
+        $studentsQuery = User::whereIn('role', ['mahasiswa', 'admin', 'ketua', 'bendahara'])
             ->orderBy('npm', 'asc')
             ->with(['duesPayments' => function ($q) use ($selectedSemester, $selectedMonth, $selectedYear) {
                 $q->where('semester', $selectedSemester)
                   ->where('month', $selectedMonth)
                   ->where('year', $selectedYear);
-            }])->get();
+            }]);
+
+        if ($searchQuery !== '') {
+            $likePattern = '%' . $searchResult['escaped_like'] . '%';
+            $studentsQuery->where(function ($sub) use ($likePattern) {
+                $sub->whereRaw("LOWER(name) LIKE ? ESCAPE '!'", [$likePattern])
+                    ->orWhereRaw("LOWER(npm) LIKE ? ESCAPE '!'", [$likePattern]);
+            });
+        }
+
+        $students = $studentsQuery->get();
 
         $targetWeeks = range(1, 4); // Selalu 4 minggu per bulan sesuai menu kas
         $totalPaidStudentsInPeriod = 0;
         $totalUnpaidStudentsInPeriod = 0;
-        foreach ($students as $st) {
-            $paidCount = $st->duesPayments->count();
-            if ($paidCount >= count($targetWeeks)) {
-                $totalPaidStudentsInPeriod++;
-            } else {
-                $totalUnpaidStudentsInPeriod++;
+        if ($searchQuery === '') {
+            foreach ($students as $st) {
+                $paidCount = $st->duesPayments->count();
+                if ($paidCount >= count($targetWeeks)) {
+                    $totalPaidStudentsInPeriod++;
+                } else {
+                    $totalUnpaidStudentsInPeriod++;
+                }
+            }
+            $totalAllStudentsInPeriod = $students->count();
+        } else {
+            // Pertahankan ringkasan kelas utuh di header saat daftar sedang disaring pencarian
+            $allClassStudents = User::whereIn('role', ['mahasiswa', 'admin', 'ketua', 'bendahara'])
+                ->with(['duesPayments' => function ($q) use ($selectedSemester, $selectedMonth, $selectedYear) {
+                    $q->where('semester', $selectedSemester)
+                      ->where('month', $selectedMonth)
+                      ->where('year', $selectedYear);
+                }])->get();
+            $totalAllStudentsInPeriod = $allClassStudents->count();
+            foreach ($allClassStudents as $st) {
+                if ($st->duesPayments->count() >= count($targetWeeks)) {
+                    $totalPaidStudentsInPeriod++;
+                } else {
+                    $totalUnpaidStudentsInPeriod++;
+                }
             }
         }
 
@@ -79,7 +136,10 @@ class KasController extends Controller
             'isCurrentRealMonth',
             'weekRanges',
             'totalPaidStudentsInPeriod',
-            'totalUnpaidStudentsInPeriod'
+            'totalUnpaidStudentsInPeriod',
+            'totalAllStudentsInPeriod',
+            'searchQuery',
+            'searchBlockedMessage'
         ));
     }
 
@@ -118,6 +178,24 @@ class KasController extends Controller
         }
 
         $validated = $validator->validated();
+
+        if (InputSecurityService::hasUnsafeMarkup((string) ($validated['description'] ?? ''))) {
+            AuditLog::record(
+                'input_payload_diblokir',
+                'Pencatatan transaksi kas ditolak karena keterangan mengandung karakter atau pola skrip tidak aman.',
+                auth()->user(),
+                'web_form',
+                [
+                    'action' => 'kas_store',
+                    'snippet' => InputSecurityService::safeAuditSnippet((string) $validated['description'], 100),
+                    'ip' => $request->ip(),
+                ]
+            );
+
+            return back()
+                ->withErrors(['description' => 'Keterangan transaksi mengandung karakter atau pola skrip yang tidak diizinkan.'])
+                ->with('error_modal', 'kas');
+        }
 
         // Proteksi Duplikasi Transaksi (Duplicate Transaction Detection):
         // Mencegah double submit atau transaksi kembar identik yang tidak disengaja

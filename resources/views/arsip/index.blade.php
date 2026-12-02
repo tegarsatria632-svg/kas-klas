@@ -571,7 +571,7 @@
                 @if($tx->proof_image || (auth()->user()->role === 'bendahara' && !\App\Services\AcademicService::isHistoricalArchive($tx->semester, \App\Services\AcademicService::getActiveSemester())))
                 <div class="pt-1 flex items-center justify-between gap-3">
                     @if($tx->proof_image)
-                    <button type="button" onclick="openChatbotImageModal('{{ route('kas.nota', $tx->id) }}', 'Bukti Transaksi: {{ addslashes($tx->description) }}')" class="inline-flex items-center gap-1 text-blue-700 hover:text-blue-900 hover:underline text-xs font-semibold cursor-pointer py-1" title="Lihat Bukti Nota">
+                    <button type="button" data-nota-url="{{ route('kas.nota', $tx->id) }}" data-nota-caption="Bukti Transaksi: {{ $tx->description }}" onclick="openChatbotImageModal(this.dataset.notaUrl, this.dataset.notaCaption)" class="inline-flex items-center gap-1 text-blue-700 hover:text-blue-900 hover:underline text-xs font-semibold cursor-pointer py-1" title="Lihat Bukti Nota">
                         <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
                         <span>Lihat Bukti Nota</span>
                     </button>
@@ -626,7 +626,7 @@
                             <td class="px-3 sm:px-4 py-3 border-r border-slate-200 font-medium text-slate-900 break-words">
                                 <div>{{ $tx->description }}</div>
                                 @if($tx->proof_image)
-                                <button type="button" onclick="openChatbotImageModal('{{ route('kas.nota', $tx->id) }}', 'Bukti Transaksi: {{ addslashes($tx->description) }}')" class="inline-flex items-center gap-1 text-[11px] text-blue-700 hover:text-blue-900 hover:underline font-semibold mt-1 cursor-pointer" title="Pratinjau foto nota atau bukti transaksi">
+                                <button type="button" data-nota-url="{{ route('kas.nota', $tx->id) }}" data-nota-caption="Bukti Transaksi: {{ $tx->description }}" onclick="openChatbotImageModal(this.dataset.notaUrl, this.dataset.notaCaption)" class="inline-flex items-center gap-1 text-[11px] text-blue-700 hover:text-blue-900 hover:underline font-semibold mt-1 cursor-pointer" title="Pratinjau foto nota atau bukti transaksi">
                                     <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
                                     <span>Lihat Bukti Nota</span>
                                 </button>

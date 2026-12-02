@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Models\AuditLog;
+use App\Services\InputSecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
@@ -31,36 +32,85 @@ class AuthController extends Controller
             $request->merge(['npm' => $request->input('username')]);
         }
 
-        // Validasi input awal: Memastikan kedua field tidak kosong
+        // Validasi input awal: Memastikan kedua field tidak kosong dan dalam batas panjang aman
         $validator = Validator::make($request->all(), [
-            'npm' => ['required', 'string'],
-            'password' => ['required', 'string'],
+            'npm' => ['required', 'string', 'max:100'],
+            'password' => ['required', 'string', 'max:128'],
         ], [
             'npm.required' => 'Nomor Pokok Mahasiswa (NPM) atau Username wajib diisi.',
+            'npm.max' => 'NPM atau Username maksimal 100 karakter.',
             'password.required' => 'Kata sandi wajib diisi.',
+            'password.max' => 'Kata sandi maksimal 128 karakter.',
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator)->withInput($request->only('npm'));
+            $rawNpm = is_string($request->input('npm')) ? $request->input('npm') : '';
+            $redirect = back()->withErrors($validator);
+            if ($rawNpm !== '' && !InputSecurityService::hasUnsafeMarkup($rawNpm)) {
+                $redirect = $redirect->withInput($request->only('npm'));
+            }
+            return $redirect;
         }
 
-        $inputNpm = trim($request->input('npm'));
+        $inputNpm = trim((string) $request->input('npm'));
         $password = (string) $request->input('password');
+        $clientIp = (string) $request->ip();
 
-        // Throttle Key berdasarkan kombinasi identitas (NPM/Username) dan IP Address
-        $throttleKey = 'login:' . Str::lower($inputNpm) . '|' . $request->ip();
+        // Throttle Key: kombinasi hash identitas + IP, serta limiter IP-wide anti credential stuffing
+        $throttleKey = 'login:' . sha1(Str::lower($inputNpm)) . '|' . $clientIp;
+        $ipThrottleKey = 'login_ip:' . $clientIp;
 
-        // 0. Cek apakah sudah terkena blokir sementara (3x gagal atau lebih)
-        if (RateLimiter::tooManyAttempts($throttleKey, 3)) {
-            $seconds = RateLimiter::availableIn($throttleKey);
+        // 0a. Cek blokir sementara berbasis IP (15x gagal lintas akun dalam 5 menit)
+        if (RateLimiter::tooManyAttempts($ipThrottleKey, 15)) {
+            $seconds = RateLimiter::availableIn($ipThrottleKey);
             $minutes = ceil($seconds / 60);
 
             AuditLog::record(
                 'login_diblokir',
-                "Percobaan login ditolak karena identitas '{$inputNpm}' sedang diblokir sementara ({$seconds} detik tersisa)",
+                "Percobaan login ditolak karena alamat IP {$clientIp} melewati batas gagal lintas akun ({$seconds} detik tersisa)",
                 null,
                 'web_form',
-                ['npm' => $inputNpm, 'ip' => $request->ip(), 'seconds_remaining' => $seconds]
+                ['ip' => $clientIp, 'scope' => 'ip_burst', 'seconds_remaining' => $seconds]
+            );
+
+            return back()->withErrors([
+                'npm' => "Terlalu banyak percobaan login gagal dari jaringan Anda. Silakan tunggu {$seconds} detik (" . ($minutes > 1 ? "sekitar {$minutes} menit" : "kurang dari 1 menit") . ") sebelum mencoba kembali.",
+            ]);
+        }
+
+        // 0b. Blokir payload skrip/SQLi sebelum query database atau refleksi input
+        if (InputSecurityService::hasUnsafeMarkup($inputNpm)) {
+            RateLimiter::hit($throttleKey, 300);
+            RateLimiter::hit($ipThrottleKey, 300);
+
+            AuditLog::record(
+                'login_payload_diblokir',
+                'Percobaan login diblokir karena input identitas mengandung pola skrip tidak aman: ' . InputSecurityService::safeAuditSnippet($inputNpm, 80),
+                null,
+                'web_form',
+                [
+                    'ip' => $clientIp,
+                    'reason' => InputSecurityService::detectMaliciousInput($inputNpm) ?: 'unsafe_characters',
+                ]
+            );
+
+            return back()->withErrors([
+                'npm' => 'Input NPM atau Username mengandung karakter atau pola yang tidak diizinkan.',
+            ]);
+        }
+
+        // 0c. Cek apakah identitas sudah terkena blokir sementara (3x gagal atau lebih)
+        if (RateLimiter::tooManyAttempts($throttleKey, 3)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+            $minutes = ceil($seconds / 60);
+            $safeNpm = InputSecurityService::safeAuditSnippet($inputNpm, 60);
+
+            AuditLog::record(
+                'login_diblokir',
+                "Percobaan login ditolak karena identitas '{$safeNpm}' sedang diblokir sementara ({$seconds} detik tersisa)",
+                null,
+                'web_form',
+                ['npm' => $safeNpm, 'ip' => $clientIp, 'seconds_remaining' => $seconds]
             );
 
             return back()->withErrors([
@@ -77,17 +127,19 @@ class AuthController extends Controller
         // 1. Validasi: Username / NPM tidak ditemukan
         if (!$user) {
             RateLimiter::hit($throttleKey, 300); // Kunci 5 menit (300 detik) jika tembus batas 3x
+            RateLimiter::hit($ipThrottleKey, 300);
             $attempts = RateLimiter::attempts($throttleKey);
             $remaining = max(0, 3 - $attempts);
+            $safeNpm = InputSecurityService::safeAuditSnippet($inputNpm, 60);
 
             if ($remaining === 0) {
                 $seconds = RateLimiter::availableIn($throttleKey);
                 AuditLog::record(
                     'login_diblokir',
-                    "Akses masuk diblokir 5 menit untuk identitas '{$inputNpm}' setelah 3x gagal login",
+                    "Akses masuk diblokir 5 menit untuk identitas '{$safeNpm}' setelah 3x gagal login",
                     null,
                     'web_form',
-                    ['npm' => $inputNpm, 'ip' => $request->ip(), 'lockout_seconds' => $seconds]
+                    ['npm' => $safeNpm, 'ip' => $clientIp, 'lockout_seconds' => $seconds]
                 );
 
                 return back()->withErrors([
@@ -96,13 +148,13 @@ class AuthController extends Controller
             }
 
             return back()->withErrors([
-                'npm' => "Username atau NPM '{$inputNpm}' tidak ditemukan atau belum terdaftar.",
+                'npm' => 'Username atau NPM yang Anda masukkan tidak ditemukan atau belum terdaftar.',
             ])->withInput($request->only('npm'));
         }
 
         // 2. Validasi: Cek kecocokan kata sandi
         $passwordMatches = Hash::check($password, $user->password);
-        if (!$passwordMatches && $user->password === $password) {
+        if (!$passwordMatches && hash_equals((string) $user->password, $password)) {
             // Self-healing jika password di database pernah diinput dalam format teks biasa (plain-text):
             // Otomatis upgrade ke bcrypt hash
             $user->update(['password' => Hash::make($password)]);
@@ -111,6 +163,7 @@ class AuthController extends Controller
 
         if (!$passwordMatches) {
             RateLimiter::hit($throttleKey, 300); // Kunci 5 menit (300 detik) jika tembus batas 3x
+            RateLimiter::hit($ipThrottleKey, 300);
             $attempts = RateLimiter::attempts($throttleKey);
             $remaining = max(0, 3 - $attempts);
 
@@ -121,7 +174,7 @@ class AuthController extends Controller
                     "Akses masuk diblokir 5 menit untuk akun {$user->name} ({$user->npm}) setelah 3x gagal memasukkan kata sandi",
                     $user,
                     'web_form',
-                    ['npm' => $user->npm, 'ip' => $request->ip(), 'lockout_seconds' => $seconds]
+                    ['npm' => $user->npm, 'ip' => $clientIp, 'lockout_seconds' => $seconds]
                 );
 
                 return back()->withErrors([
@@ -173,19 +226,22 @@ class AuthController extends Controller
     public function updatePassword(Request $request)
     {
         $validated = $request->validate([
-            'current_password' => ['required', 'string'],
-            'new_password' => ['required', 'string', 'min:6', 'confirmed', 'different:current_password'],
+            'current_password' => ['required', 'string', 'max:128'],
+            'new_password' => ['required', 'string', 'min:6', 'max:128', 'confirmed', 'different:current_password'],
         ], [
             'current_password.required' => 'Kata sandi saat ini (lama) wajib diisi.',
+            'current_password.max' => 'Kata sandi saat ini maksimal 128 karakter.',
             'new_password.required' => 'Kata sandi baru wajib diisi.',
             'new_password.min' => 'Kata sandi baru minimal 6 karakter.',
+            'new_password.max' => 'Kata sandi baru maksimal 128 karakter.',
             'new_password.confirmed' => 'Konfirmasi kata sandi baru tidak cocok.',
             'new_password.different' => 'Kata sandi baru tidak boleh sama dengan kata sandi saat ini.',
         ]);
 
         $user = $request->user();
 
-        $currentMatches = Hash::check($validated['current_password'], $user->password) || $user->password === $validated['current_password'];
+        $currentMatches = Hash::check($validated['current_password'], $user->password)
+            || hash_equals((string) $user->password, $validated['current_password']);
         if (!$currentMatches) {
             return back()->withErrors([
                 'current_password' => 'Kata sandi saat ini yang Anda masukkan salah.',

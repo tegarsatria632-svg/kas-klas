@@ -34,9 +34,10 @@ class GeminiVisionService
     ): array {
         $apiKey = $this->resolveApiKey();
         if ($apiKey === '') {
+            Log::warning('Document vision API key is not configured on server.');
             return [
                 'success' => false,
-                'error' => 'GEMINI_API_KEY belum dikonfigurasi pada environment server (.env atau Vercel Environment Variables).',
+                'error' => 'Layanan verifikasi dokumen belum aktif pada server. Silakan hubungi administrator sistem.',
                 'code' => 'missing_api_key',
             ];
         }
@@ -66,7 +67,7 @@ class GeminiVisionService
 
             return [
                 'success' => false,
-                'error' => 'Gemini Vision tidak mengembalikan format data terstruktur yang valid. Coba foto ulang dengan pencahayaan lebih jelas.',
+                'error' => 'Sistem verifikasi dokumen belum dapat membaca format data secara jelas. Coba foto ulang dengan pencahayaan lebih terang dan teks tidak terpotong.',
                 'code' => 'invalid_json',
             ];
         }
@@ -364,7 +365,7 @@ class GeminiVisionService
 
         return [
             'success' => false,
-            'error' => 'Layanan Gemini Vision sedang sibuk atau kuota tercapai. Silakan coba beberapa saat lagi.',
+            'error' => 'Layanan verifikasi dokumen sedang sibuk. Silakan coba beberapa saat lagi.',
             'detail' => $lastError,
             'code' => 'provider_unavailable',
         ];
@@ -445,6 +446,7 @@ class GeminiVisionService
             . "   - Jika terlihat tanda editan/rekayasa mencolok (font angka total tidak seragam dengan baris lain, nominal diedit palsu, atau tangkapan layar kosong tanpa transaksi), set authenticity='suspicious' dan is_valid_document=false.\n"
             . "4. JANGAN PERNAH mengarang, menebak, atau memotong (truncate) nama lengkap, NPM, atau nominal. Jika tepi gambar memotong teks atau angka, set truncation_detected=true dan sebutkan bagian yang terpotong di warning_notes.\n"
             . "5. Gunakan Bahasa Indonesia yang jelas, presisi, tanpa karakter em dash.\n"
+            . "6. Jangan pernah menyebut nama model AI, vendor, atau penyedia teknologi apa pun di dalam rejection_reason, summary, warning_notes, maupun analysis_summary.\n"
             . "Konteks sistem: Tanggal hari ini {$today}, Semester aktif {$activeSemester}, Tarif iuran mingguan Rp {$duesRate}.\n";
 
         if ($npmHint !== '') {
@@ -593,7 +595,10 @@ class GeminiVisionService
             ? $rawChecks['math_consistent']
             : null;
         $truncationDetected = !empty($rawChecks['truncation_detected']);
-        $analysisSummary = substr(trim((string) ($rawChecks['analysis_summary'] ?? '')), 0, 320);
+        $analysisSummary = InputSecurityService::scrubAiVendorIdentity(
+            substr(trim((string) ($rawChecks['analysis_summary'] ?? '')), 0, 320),
+            'Sistem Verifikasi'
+        );
 
         $isValid = !empty($raw['is_valid_document'])
             && !$injectionDetected
@@ -624,7 +629,7 @@ class GeminiVisionService
         $warnings = [];
         if (!empty($raw['warning_notes']) && is_array($raw['warning_notes'])) {
             foreach (array_slice($raw['warning_notes'], 0, 6) as $note) {
-                $clean = trim((string) $note);
+                $clean = InputSecurityService::scrubAiVendorIdentity(trim((string) $note), 'Sistem Verifikasi');
                 if ($clean !== '') {
                     $warnings[] = substr($clean, 0, 220);
                 }
@@ -668,7 +673,7 @@ class GeminiVisionService
         }
 
         $rejectionReason = isset($raw['rejection_reason']) && trim((string) $raw['rejection_reason']) !== ''
-            ? substr(trim((string) $raw['rejection_reason']), 0, 320)
+            ? InputSecurityService::scrubAiVendorIdentity(substr(trim((string) $raw['rejection_reason']), 0, 320), 'Sistem Verifikasi')
             : null;
 
         if (!$isValid && $rejectionReason === null) {
@@ -686,7 +691,7 @@ class GeminiVisionService
             'prompt_injection_detected' => $injectionDetected,
             'document_type' => $isValid ? $docType : 'dokumen_tidak_relevan',
             'confidence' => $confidence,
-            'summary' => substr(trim((string) ($raw['summary'] ?? '')), 0, 300),
+            'summary' => InputSecurityService::scrubAiVendorIdentity(substr(trim((string) ($raw['summary'] ?? '')), 0, 300), 'Sistem Verifikasi'),
             'rejection_reason' => $rejectionReason,
             'validation_checks' => [
                 'image_quality' => $imageQuality,
