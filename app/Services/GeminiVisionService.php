@@ -31,11 +31,11 @@ class GeminiVisionService
         bool $isLiveLens = false,
         array $contextData = []
     ): array {
-        $apiKey = trim((string) env('GEMINI_API_KEY', ''));
+        $apiKey = $this->resolveApiKey();
         if ($apiKey === '') {
             return [
                 'success' => false,
-                'error' => 'GEMINI_API_KEY belum dikonfigurasi di file .env.',
+                'error' => 'GEMINI_API_KEY belum dikonfigurasi pada environment server (.env atau Vercel Environment Variables).',
                 'code' => 'missing_api_key',
             ];
         }
@@ -103,7 +103,7 @@ class GeminiVisionService
      */
     public function inferSpreadsheetColumnMap(array $headers, array $sampleRows, string $userRole): ?array
     {
-        $apiKey = trim((string) env('GEMINI_API_KEY', ''));
+        $apiKey = $this->resolveApiKey();
         if ($apiKey === '' || empty($headers)) {
             return null;
         }
@@ -165,7 +165,7 @@ class GeminiVisionService
     {
         $lastError = '';
         $modelsToTry = $this->models;
-        $customModel = trim((string) env('GEMINI_VISION_MODEL', ''));
+        $customModel = trim((string) (env('GEMINI_VISION_MODEL') ?: getenv('GEMINI_VISION_MODEL') ?: ($_SERVER['GEMINI_VISION_MODEL'] ?? '')));
         if ($customModel !== '') {
             array_unshift($modelsToTry, $customModel);
             $modelsToTry = array_values(array_unique($modelsToTry));
@@ -214,6 +214,24 @@ class GeminiVisionService
             'detail' => $lastError,
             'code' => 'provider_unavailable',
         ];
+    }
+
+    private function resolveApiKey(): string
+    {
+        $candidates = [
+            env('GEMINI_API_KEY'),
+            getenv('GEMINI_API_KEY'),
+            $_SERVER['GEMINI_API_KEY'] ?? null,
+            $_ENV['GEMINI_API_KEY'] ?? null,
+        ];
+
+        foreach ($candidates as $val) {
+            if (is_string($val) && trim($val) !== '') {
+                return trim($val);
+            }
+        }
+
+        return '';
     }
 
     private function extractCandidateText(?array $json): ?string
