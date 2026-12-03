@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\AuditLog;
 use App\Services\AcademicService;
 use App\Services\InputSecurityService;
+use App\Services\KasExcelExportService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -174,7 +175,7 @@ class KasController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator)->withInput()->with('error_modal', 'kas');
+            return $this->respondCrudError($request, $validator, 'kas');
         }
 
         $validated = $validator->validated();
@@ -192,9 +193,13 @@ class KasController extends Controller
                 ]
             );
 
-            return back()
-                ->withErrors(['description' => 'Keterangan transaksi mengandung karakter atau pola skrip yang tidak diizinkan.'])
-                ->with('error_modal', 'kas');
+            return $this->respondCrudError(
+                $request,
+                ['description' => 'Keterangan transaksi mengandung karakter atau pola skrip yang tidak diizinkan.'],
+                'kas',
+                [],
+                false
+            );
         }
 
         // Proteksi Duplikasi Transaksi (Duplicate Transaction Detection):
@@ -211,12 +216,13 @@ class KasController extends Controller
 
         $existingDuplicate = $duplicateQuery->first();
         if ($existingDuplicate) {
-            return back()
-                ->withInput()
-                ->withErrors([
+            return $this->respondCrudError(
+                $request,
+                [
                     'description' => "Transaksi serupa sudah pernah dicatat pada tanggal {$validated['date']} dengan nominal Rp " . number_format($validated['amount'], 0, ',', '.') . " dan keterangan '{$validated['description']}' (ID Transaksi #{$existingDuplicate->id}). Untuk mencegah transaksi ganda tidak sengaja, mohon periksa mutasi atau tambahkan pembeda pada keterangan.",
-                ])
-                ->with('error_modal', 'kas');
+                ],
+                'kas'
+            );
         }
 
         // Proteksi Likuiditas Kas: Mencegah saldo semester menjadi negatif
@@ -226,12 +232,13 @@ class KasController extends Controller
             $currentBalance = $currentIn - $currentOut;
 
             if ($validated['amount'] > $currentBalance) {
-                return back()
-                    ->withInput()
-                    ->withErrors([
+                return $this->respondCrudError(
+                    $request,
+                    [
                         'amount' => 'Pengeluaran ditolak! Nominal (Rp ' . number_format($validated['amount'], 0, ',', '.') . ') melebihi saldo aktif ' . $validated['semester'] . ' (Rp ' . number_format($currentBalance, 0, ',', '.') . '). Saldo kas tidak boleh defisit/minus.',
-                    ])
-                    ->with('error_modal', 'kas');
+                    ],
+                    'kas'
+                );
             }
         }
 
@@ -270,8 +277,10 @@ class KasController extends Controller
             ['id' => $transaction->id, 'type' => $transaction->type, 'amount' => $transaction->amount, 'semester' => $transaction->semester]
         );
 
-        return redirect()->route('kas.index', ['semester' => $validated['semester']])
-            ->with('success', "Transaksi kas berhasil dicatat pada {$validated['semester']}.");
+        return $this->respondCrudSuccess(
+            $request,
+            "Transaksi kas berhasil dicatat pada {$validated['semester']}."
+        );
     }
 
     /**
@@ -283,9 +292,13 @@ class KasController extends Controller
 
         // Proteksi Read-Only untuk Arsip Lama
         if (AcademicService::isHistoricalArchive($ka->semester, $activeClassSemester)) {
-            return back()->withErrors([
-                'error' => "Transaksi pada {$ka->semester} tidak dapat diubah karena merupakan arsip historis yang telah terkunci.",
-            ]);
+            return $this->respondCrudError(
+                $request,
+                ['error' => "Transaksi pada {$ka->semester} tidak dapat diubah karena merupakan arsip historis yang telah terkunci."],
+                null,
+                [],
+                false
+            );
         }
 
         $validated = $request->validate([
@@ -305,9 +318,12 @@ class KasController extends Controller
             $availableBalance = $currentIn - $currentOutWithoutThis;
 
             if ($validated['amount'] > $availableBalance) {
-                return back()->withInput()->withErrors([
-                    'amount' => 'Pembaruan ditolak! Perubahan nominal (Rp ' . number_format($validated['amount'], 0, ',', '.') . ') melebihi batas saldo kas yang tersedia (Rp ' . number_format($availableBalance, 0, ',', '.') . ').',
-                ]);
+                return $this->respondCrudError(
+                    $request,
+                    [
+                        'amount' => 'Pembaruan ditolak! Perubahan nominal (Rp ' . number_format($validated['amount'], 0, ',', '.') . ') melebihi batas saldo kas yang tersedia (Rp ' . number_format($availableBalance, 0, ',', '.') . ').',
+                    ]
+                );
             }
         }
 
@@ -351,8 +367,7 @@ class KasController extends Controller
             ]
         );
 
-        return redirect()->route('kas.index', ['semester' => $ka->semester])
-            ->with('success', 'Data transaksi kas berhasil diperbarui.');
+        return $this->respondCrudSuccess($request, 'Data transaksi kas berhasil diperbarui.');
     }
 
     /**
@@ -385,7 +400,7 @@ class KasController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator)->withInput();
+            return $this->respondCrudError($request, $validator);
         }
 
         $validated = $validator->validated();
@@ -406,9 +421,12 @@ class KasController extends Controller
 
         if (!empty($alreadyPaidWeeks)) {
             $alreadyPaidList = implode(', ', array_map(fn($w) => "Minggu ke-{$w}", $alreadyPaidWeeks));
-            return back()->withInput()->withErrors([
-                'weeks' => "Pembayaran iuran ganda terdeteksi! Mahasiswa {$student->name} ({$student->npm}) sudah melunasi {$alreadyPaidList} pada periode {$validated['semester']} (Bulan {$validated['month']}/{$validated['year']}). Harap batalkan atau hapus centang minggu yang sudah lunas tersebut.",
-            ]);
+            return $this->respondCrudError(
+                $request,
+                [
+                    'weeks' => "Pembayaran iuran ganda terdeteksi! Mahasiswa {$student->name} ({$student->npm}) sudah melunasi {$alreadyPaidList} pada periode {$validated['semester']} (Bulan {$validated['month']}/{$validated['year']}). Harap batalkan atau hapus centang minggu yang sudah lunas tersebut.",
+                ]
+            );
         }
 
         $totalAmount = count($weeks) * $validated['amount_per_week'];
@@ -451,11 +469,10 @@ class KasController extends Controller
             ['user_id' => $student->id, 'student_name' => $student->name, 'weeks' => $weeks, 'amount' => $totalAmount, 'semester' => $validated['semester']]
         );
 
-        return redirect()->route('kas.index', [
-            'semester' => $validated['semester'],
-            'month' => $validated['month'],
-            'year' => $validated['year'],
-        ])->with('success', "Pembayaran iuran {$student->name} (" . count($weeks) . " minggu) berhasil dicatat pada {$validated['semester']}.");
+        return $this->respondCrudSuccess(
+            $request,
+            "Pembayaran iuran {$student->name} (" . count($weeks) . " minggu) berhasil dicatat pada {$validated['semester']}."
+        );
     }
 
     /**
@@ -477,7 +494,7 @@ class KasController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator);
+            return $this->respondCrudError($request, $validator, null, [], false);
         }
 
         $validated = $validator->validated();
@@ -492,7 +509,13 @@ class KasController extends Controller
             ->first();
 
         if (!$due) {
-            return back()->withErrors(['error' => 'Data iuran minggu tersebut tidak ditemukan.']);
+            return $this->respondCrudError(
+                $request,
+                ['error' => 'Data iuran minggu tersebut tidak ditemukan.'],
+                null,
+                [],
+                false
+            );
         }
 
         $beforeDueSnapshot = [
@@ -541,11 +564,10 @@ class KasController extends Controller
             ]
         );
 
-        return redirect()->route('kas.index', [
-            'semester' => $validated['semester'],
-            'month' => $validated['month'],
-            'year' => $validated['year'],
-        ])->with('success', "Status iuran Minggu ke-{$validated['week_number']} mahasiswa {$student->name} berhasil dibatalkan.");
+        return $this->respondCrudSuccess(
+            $request,
+            "Status iuran Minggu ke-{$validated['week_number']} mahasiswa {$student->name} berhasil dibatalkan."
+        );
     }
 
     /**
@@ -563,7 +585,7 @@ class KasController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator)->withInput()->with('error_modal', 'dues_rate');
+            return $this->respondCrudError($request, $validator, 'dues_rate');
         }
 
         $validated = $validator->validated();
@@ -580,21 +602,28 @@ class KasController extends Controller
             ['old_amount' => $oldAmount, 'amount' => $amount]
         );
 
-        return back()->with('success', 'Besaran tarif iuran kas mingguan berhasil diperbarui menjadi Rp ' . number_format($amount, 0, ',', '.') . ' / minggu.');
+        return $this->respondCrudSuccess(
+            $request,
+            'Besaran tarif iuran kas mingguan berhasil diperbarui menjadi Rp ' . number_format($amount, 0, ',', '.') . ' / minggu.'
+        );
     }
 
     /**
      * DELETE Transaksi Kas (CRUD Bendahara)
      */
-    public function destroy(KasTransaction $ka)
+    public function destroy(Request $request, KasTransaction $ka)
     {
         $activeClassSemester = AcademicService::getActiveSemester();
 
         // Proteksi Read-Only untuk Arsip Lama
         if (AcademicService::isHistoricalArchive($ka->semester, $activeClassSemester)) {
-            return back()->withErrors([
-                'error' => "Transaksi pada {$ka->semester} tidak dapat dihapus karena merupakan arsip historis yang telah terkunci.",
-            ]);
+            return $this->respondCrudError(
+                $request,
+                ['error' => "Transaksi pada {$ka->semester} tidak dapat dihapus karena merupakan arsip historis yang telah terkunci."],
+                null,
+                [],
+                false
+            );
         }
 
         // Rekam snapshot lengkap sebelum soft-delete (foto nota tetap disimpan agar bisa di-restore)
@@ -640,8 +669,10 @@ class KasController extends Controller
             ]
         );
 
-        return redirect()->route('kas.index', ['semester' => $ka->semester])
-            ->with('success', 'Transaksi kas berhasil dihapus dari pembukuan (backup tersimpan dan dapat dipulihkan via AI Chatbot Bendahara).');
+        return $this->respondCrudSuccess(
+            $request,
+            'Transaksi kas berhasil dihapus dari pembukuan (backup tersimpan dan dapat dipulihkan via AI Chatbot Bendahara).'
+        );
     }
 
     /**
@@ -664,141 +695,79 @@ class KasController extends Controller
 
     public function exportExcel(Request $request)
     {
-        $selectedSemester = $request->get('semester', AcademicService::getActiveSemester());
-        if (!in_array($selectedSemester, AcademicService::SEMESTERS)) {
-            $selectedSemester = AcademicService::getActiveSemester();
+        $rawSemester = trim((string) $request->get('semester', AcademicService::getActiveSemester()));
+        $isAllSemesters = in_array(strtolower($rawSemester), ['all', 'semua', 'semua semester'], true);
+
+        if ($isAllSemesters) {
+            $periodLabel = 'Semua Semester';
+            $fileTag = 'Semua_Semester';
+            $kelasLabel = AcademicService::getKelasLabel();
+            $tahunAjaran = AcademicService::getTahunAjaran();
+
+            $transactions = KasTransaction::with('user')
+                ->orderBy('date', 'asc')
+                ->orderBy('id', 'asc')
+                ->get();
+
+            $students = User::whereIn('role', ['mahasiswa', 'bendahara', 'ketua', 'admin'])
+                ->orderBy('npm', 'asc')
+                ->with(['duesPayments' => function ($q) {
+                    $q->orderBy('year', 'asc')->orderBy('month', 'asc')->orderBy('week_number', 'asc');
+                }])
+                ->get();
+        } else {
+            $selectedSemester = in_array($rawSemester, AcademicService::SEMESTERS, true)
+                ? $rawSemester
+                : AcademicService::getActiveSemester();
+            $periodLabel = $selectedSemester;
+            $fileTag = str_replace(' ', '_', $selectedSemester);
+            $kelasLabel = AcademicService::getKelasLabel($selectedSemester);
+            $tahunAjaran = AcademicService::getTahunAjaran($selectedSemester);
+
+            $transactions = KasTransaction::with('user')
+                ->where('semester', $selectedSemester)
+                ->orderBy('date', 'asc')
+                ->orderBy('id', 'asc')
+                ->get();
+
+            $students = User::whereIn('role', ['mahasiswa', 'bendahara', 'ketua', 'admin'])
+                ->orderBy('npm', 'asc')
+                ->with(['duesPayments' => function ($q) use ($selectedSemester) {
+                    $q->where('semester', $selectedSemester)
+                        ->orderBy('year', 'asc')
+                        ->orderBy('month', 'asc')
+                        ->orderBy('week_number', 'asc');
+                }])
+                ->get();
         }
 
-        $transactions = KasTransaction::with('user')
-            ->where('semester', $selectedSemester)
-            ->orderBy('date', 'asc')
-            ->orderBy('id', 'asc')
-            ->get();
-
-        $students = User::whereIn('role', ['mahasiswa', 'bendahara', 'ketua', 'admin'])
-            ->orderBy('npm', 'asc')
-            ->with(['duesPayments' => function ($q) use ($selectedSemester) {
-                $q->where('semester', $selectedSemester);
-            }])
-            ->get();
-
-        $duesRate = AcademicService::getDuesRatePerWeek();
+        $duesRate = (float) AcademicService::getDuesRatePerWeek();
 
         AuditLog::record(
             'ekspor_excel',
-            "Mengunduh Rekapitulasi Kas & Iuran Excel (.csv) periode {$selectedSemester}",
+            "Mengunduh Rekapitulasi Kas & Iuran Excel (.xlsx) periode {$periodLabel}",
             auth()->user(),
             'web_form',
-            ['semester' => $selectedSemester, 'transactions_count' => $transactions->count()]
+            ['semester' => $periodLabel, 'transactions_count' => $transactions->count()]
         );
 
-        $filename = "Rekap_Kas_Informatika_UPS_{$selectedSemester}_" . date('Y-m-d_His') . ".csv";
+        $exporter = app(KasExcelExportService::class);
+        $tmpPath = $exporter->buildWorkbookFile(
+            $transactions,
+            $students,
+            $periodLabel,
+            $kelasLabel,
+            $tahunAjaran,
+            $duesRate
+        );
 
-        $headers = [
-            'Content-Type' => 'text/csv; charset=UTF-8',
-            'Content-Disposition' => "attachment; filename=\"$filename\"",
+        $filename = "Rekap_Kas_Informatika_UPS_{$fileTag}_" . date('Y-m-d_His') . '.xlsx';
+
+        return response()->download($tmpPath, $filename, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Cache-Control' => 'no-cache, no-store, must-revalidate',
             'Pragma' => 'no-cache',
-            'Cache-Control' => 'must-revalidate, post-check=0, pre-check=0',
             'Expires' => '0',
-        ];
-
-        return new StreamedResponse(function () use ($transactions, $students, $selectedSemester, $duesRate) {
-            $output = fopen('php://output', 'w');
-            fputs($output, "\xEF\xBB\xBF"); // UTF-8 BOM untuk Microsoft Excel
-
-            // Header Instansi UPS Tegal
-            fputcsv($output, ['UNIVERSITAS PANCASAKTI TEGAL (UPS TEGAL) - FTIK']);
-            fputcsv($output, ['PROGRAM STUDI S1 INFORMATIKA - LAPORAN KEUANGAN KAS KELAS']);
-            fputcsv($output, ['PERIODE LAPORAN: ' . strtoupper($selectedSemester) . ' | TANGGAL EKSPOR: ' . date('d/m/Y H:i:s')]);
-            fputcsv($output, []);
-
-            // TABEL 1: MUTASI BUKU KAS
-            fputcsv($output, ['BAGIAN 1: BUKU KAS MUTASI RINCI (' . strtoupper($selectedSemester) . ')']);
-            fputcsv($output, [
-                'No',
-                'Tanggal',
-                'Semester',
-                'Tipe Transaksi',
-                'Keterangan',
-                'Nama Mahasiswa',
-                'NPM',
-                'Debit / Masuk (Rp)',
-                'Kredit / Keluar (Rp)',
-                'Saldo Berjalan (Rp)',
-            ]);
-
-            $no = 1;
-            $runningBalance = 0;
-            $totalIn = 0;
-            $totalOut = 0;
-
-            foreach ($transactions as $tx) {
-                $in = $tx->type === 'pemasukan' ? (float) $tx->amount : 0;
-                $out = $tx->type === 'pengeluaran' ? (float) $tx->amount : 0;
-
-                $totalIn += $in;
-                $totalOut += $out;
-                $runningBalance += ($in - $out);
-
-                $mhsName = $tx->user ? $tx->user->name : 'Kas Umum';
-                $mhsNpm = $tx->user ? $tx->user->npm : '-';
-
-                fputcsv($output, [
-                    $no++,
-                    $tx->date->format('d/m/Y'),
-                    $tx->semester,
-                    strtoupper($tx->type),
-                    $tx->description,
-                    $mhsName,
-                    $mhsNpm,
-                    $in,
-                    $out,
-                    $runningBalance,
-                ]);
-            }
-
-            fputcsv($output, ['', '', '', '', 'TOTAL MUTASI', '', '', $totalIn, $totalOut, '']);
-            fputcsv($output, ['', '', '', '', 'SALDO AKHIR KAS BERJALAN', '', '', '', '', $runningBalance]);
-            fputcsv($output, []);
-            fputcsv($output, []);
-
-            // TABEL 2: REKAPITULASI IURAN MAHASISWA
-            fputcsv($output, ['BAGIAN 2: REKAPITULASI SETORAN IURAN MAHASISWA (' . strtoupper($selectedSemester) . ')']);
-            fputcsv($output, [
-                'No',
-                'NPM',
-                'Nama Mahasiswa',
-                'Peran / Role',
-                'Status Akademik',
-                'Jumlah Minggu Lunas',
-                'Total Nominal Setoran (Rp)',
-                'Tarif Mingguan (Rp)',
-            ]);
-
-            $noMhs = 1;
-            $totalDuesCollected = 0;
-            foreach ($students as $st) {
-                $paidWeeksCount = $st->duesPayments->count();
-                $nominalSetor = $paidWeeksCount * $duesRate;
-                $totalDuesCollected += $nominalSetor;
-
-                fputcsv($output, [
-                    $noMhs++,
-                    $st->npm,
-                    $st->name,
-                    strtoupper($st->role),
-                    $st->status_akademik ?: 'Aktif',
-                    $paidWeeksCount . ' Minggu',
-                    $nominalSetor,
-                    $duesRate,
-                ]);
-            }
-
-            fputcsv($output, ['', '', '', '', 'TOTAL ESTIMASI IURAN TERHIMPUN', '', $totalDuesCollected, '']);
-            fputcsv($output, []);
-            fputcsv($output, ['Dicetak otomatis oleh Sistem AI Keuangan S1 Informatika UPS Tegal']);
-
-            fclose($output);
-        }, 200, $headers);
+        ])->deleteFileAfterSend(true);
     }
 }

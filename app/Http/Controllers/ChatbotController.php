@@ -572,9 +572,12 @@ class ChatbotController extends Controller
             ];
         }
 
-        // Deteksi permintaan mutasi arsip langsung (read-only guard)
-        if (preg_match('/^(?:tolong\s+|coba\s+)?(?:hapus|delete|hilangkan|edit|ubah|ganti|tambah|input|buat)\s+(?:data\s+)?(?:arsip|rekap(?:an)?|rekapitulasi)\b/i', $msg) ||
-            preg_match('/^(?:tolong\s+|coba\s+)?(?:arsip|rekap(?:an)?|rekapitulasi)\s+(?:di\s*)?(?:hapus|delete|diedit|diubah|ditambah|diinput)\b/i', $msg)) {
+        // Deteksi permintaan mutasi arsip langsung (read-only guard, kecuali permintaan ekspor Excel/Spreadsheet)
+        $isExcelExportIntent = (bool) preg_match('/\b(?:excel|xlsx|csv|spreadsheet)\b/i', $msg);
+        if (!$isExcelExportIntent && (
+            preg_match('/^(?:tolong\s+|coba\s+)?(?:hapus|delete|hilangkan|edit|ubah|ganti|tambah|input|buat)\s+(?:data\s+)?(?:arsip|rekap(?:an)?|rekapitulasi)\b/i', $msg) ||
+            preg_match('/^(?:tolong\s+|coba\s+)?(?:arsip|rekap(?:an)?|rekapitulasi)\s+(?:di\s*)?(?:hapus|delete|diedit|diubah|ditambah|diinput)\b/i', $msg)
+        )) {
             return "Data pada Menu **Arsip & Rekapitulasi** tidak dapat ditambah, diedit, atau dihapus secara langsung demi menjaga transparansi, integritas, dan kejujuran pembukuan kelas.\n\n"
                 . "Halaman Arsip adalah dokumen audit murni (read-only) yang terhubung secara otomatis dengan database transaksi riil:\n"
                 . "• **Tersinkronisasi Otomatis**: Jika Bendahara Kelas mengubah atau menghapus data transaksi kas sumber dengan penginputan data yang jelas dan konfirmasi sah di Buku Kas, maka data arsip akan otomatis berubah atau terhapus menyesuaikan secara real-time.\n"
@@ -3769,65 +3772,85 @@ PROMPT;
     }
 
     /**
-     * Fitur Inovasi 1: Rekap Kas dalam Excel (.csv) On-Demand
+     * Fitur Inovasi 1: Rekap Kas dalam Format Excel Asli (.xlsx) On-Demand
      */
     private function resolveRekapExcel(string $msg): ?string
     {
         $isExcelQuery = (
-            (preg_match('/\b(?:rekap|laporan|buku\s*kas|data)\b/i', $msg) && preg_match('/\b(?:excel|csv|spreadsheet)\b/i', $msg)) ||
-            preg_match('/\b(?:ekspor|export|download|unduh)\s+(?:kas\s+)?(?:ke\s+|dalam\s+)?(?:excel|csv)\b/i', $msg) ||
-            preg_match('/\b(?:bikin|buat|buatkan|generate)\s+(?:rekap|laporan)?\s*(?:kas\s*)?(?:dalam|ke)?\s*excel\b/i', $msg) ||
-            preg_match('/rekap\s*kas\s*excel/i', $msg)
+            (preg_match('/\b(?:rekap|laporan|buku\s*kas|data)\b/i', $msg) && preg_match('/\b(?:excel|xlsx|csv|spreadsheet)\b/i', $msg)) ||
+            preg_match('/\b(?:ekspor|export|download|unduh)\s+(?:data\s+)?(?:kas\s+)?(?:ke\s+|dalam\s+|di\s+)?(?:excel|xlsx|csv)\b/i', $msg) ||
+            preg_match('/\b(?:bikin|buat|buatkan|generate)\s+(?:rekap|laporan)?\s*(?:data\s*)?(?:kas\s*)?(?:dalam|ke|di)?\s*(?:excel|xlsx)\b/i', $msg) ||
+            preg_match('/rekap\s*(?:data\s*)?kas\s*(?:di\s*)?(?:excel|xlsx)/i', $msg)
         );
 
         if (!$isExcelQuery) {
             return null;
         }
 
-        // Tentukan semester target (default: semester aktif)
-        $targetSemester = AcademicService::getActiveSemester();
-        foreach (AcademicService::SEMESTERS as $sem) {
-            if (stripos($msg, $sem) !== false || preg_match('/\bsemester\s*' . AcademicService::parseSemesterNumber($sem) . '\b/i', $msg)) {
-                $targetSemester = $sem;
-                break;
+        $isAllSemesters = (bool) preg_match('/\b(?:semua|seluruh|all|keseluruhan)\s*(?:semester|periode)\b/i', $msg);
+
+        if ($isAllSemesters) {
+            $periodLabel = 'Semua Semester';
+            $queryParam = 'all';
+            $txCount = KasTransaction::count();
+            $totalIn = (float) KasTransaction::where('type', 'pemasukan')->sum('amount');
+            $totalOut = (float) KasTransaction::where('type', 'pengeluaran')->sum('amount');
+            $kelasLabel = AcademicService::getKelasLabel();
+            $tahunAjaran = AcademicService::getTahunAjaran();
+        } else {
+            // Tentukan semester target (default: semester aktif)
+            $targetSemester = AcademicService::getActiveSemester();
+            foreach (AcademicService::SEMESTERS as $sem) {
+                if (stripos($msg, $sem) !== false || preg_match('/\bsemester\s*' . AcademicService::parseSemesterNumber($sem) . '\b/i', $msg)) {
+                    $targetSemester = $sem;
+                    break;
+                }
             }
+            $periodLabel = $targetSemester;
+            $queryParam = $targetSemester;
+            $txCount = KasTransaction::where('semester', $targetSemester)->count();
+            $totalIn = (float) KasTransaction::where('semester', $targetSemester)->where('type', 'pemasukan')->sum('amount');
+            $totalOut = (float) KasTransaction::where('semester', $targetSemester)->where('type', 'pengeluaran')->sum('amount');
+            $kelasLabel = AcademicService::getKelasLabel($targetSemester);
+            $tahunAjaran = AcademicService::getTahunAjaran($targetSemester);
         }
 
-        $txCount = KasTransaction::where('semester', $targetSemester)->count();
-        $totalIn = (float) KasTransaction::where('semester', $targetSemester)->where('type', 'pemasukan')->sum('amount');
-        $totalOut = (float) KasTransaction::where('semester', $targetSemester)->where('type', 'pengeluaran')->sum('amount');
         $saldo = $totalIn - $totalOut;
-
         $totalStudents = User::whereIn('role', ['mahasiswa', 'bendahara', 'ketua', 'admin'])->count();
         $duesRate = AcademicService::getDuesRatePerWeek();
-        $kelasLabel = AcademicService::getKelasLabel($targetSemester);
-        $tahunAjaran = AcademicService::getTahunAjaran($targetSemester);
 
         // Catat jejak audit untuk permintaan rekap
         AuditLog::record(
             'minta_rekap_excel',
-            "Meminta berkas rekap kas Excel (.csv) periode {$targetSemester} via AI Chatbot",
+            "Meminta berkas rekap kas Excel (.xlsx) periode {$periodLabel} via AI Chatbot",
             auth()->user(),
             'chatbot',
-            ['semester' => $targetSemester, 'transactions' => $txCount]
+            ['semester' => $periodLabel, 'transactions' => $txCount]
         );
 
-        $downloadUrl = route('kas.exportExcel', ['semester' => $targetSemester]);
+        $downloadUrl = route('kas.exportExcel', ['semester' => $queryParam]);
+        $downloadAllUrl = route('kas.exportExcel', ['semester' => 'all']);
 
-        return "📥 **Rekap Kas Kelas Format Excel (.csv) Siap Diunduh**:\n\n"
-            . "Sistem telah menyusun rekapitulasi pembukuan kas Program Studi S1 Informatika UPS Tegal untuk **{$targetSemester}** ({$kelasLabel}, TA {$tahunAjaran}):\n\n"
+        $reply = "📥 **Rekap Kas Kelas Format Excel (.xlsx) Siap Diunduh**:\n\n"
+            . "Sistem telah menyusun workbook Excel rapi untuk **{$periodLabel}** (Kelas {$kelasLabel}, TA {$tahunAjaran}):\n\n"
             . "📊 **Ringkasan Finansial Periode Ini**:\n"
             . "• Total Transaksi Mutasi: **{$txCount} Catatan**\n"
             . "• Pemasukan: **Rp " . $this->formatRp($totalIn) . "**\n"
             . "• Pengeluaran: **Rp " . $this->formatRp($totalOut) . "**\n"
             . "• Saldo Kas Berjalan: **Rp " . $this->formatRp($saldo) . "**\n"
             . "• Tarif Iuran Mingguan: **Rp " . $this->formatRp($duesRate) . " / minggu**\n\n"
-            . "📁 **Struktur Lembar Kerja Excel yang Dihasilkan**:\n"
-            . "1. **Bagian 1: Buku Kas Mutasi Rinci**: Nomor urut, tanggal transaksi, kode semester, debit, kredit, saldo berjalan per transaksi, nama mahasiswa penyetor, dan keterangan mutasi.\n"
-            . "2. **Bagian 2: Rekapitulasi Iuran Mahasiswa**: Daftar seluruh {$totalStudents} mahasiswa kelas beserta rekapitulasi jumlah minggu yang telah lunas dan total setoran kas.\n"
-            . "3. **Enkoding UTF-8 BOM**: Berkas kompatibel langsung dibuka pada Microsoft Excel, Google Sheets, maupun LibreOffice tanpa masalah karakter.\n\n"
+            . "📁 **Struktur 3 Lembar Kerja Excel (.xlsx)**:\n"
+            . "1. **Sheet 1 (Rekap Kas)**: Kartu ringkasan saldo, matriks iuran {$totalStudents} mahasiswa per periode (dengan rumus `SUM` per kolom & total `ALL`), serta tabel rincian pengeluaran dan saldo akhir.\n"
+            . "2. **Sheet 2 (Buku Kas Rinci)**: Seluruh mutasi pemasukan, pengeluaran, dan saldo berjalan lengkap dengan filter otomatis dan header beku (*freeze panes*).\n"
+            . "3. **Sheet 3 (Rekap Iuran)**: Ringkasan total minggu lunas, rincian periode bayar, dan nominal setoran tiap mahasiswa.\n\n"
             . "👉 **Unduh Berkas Sekarang**:\n"
-            . "[📥 Unduh Rekap Kas Excel (.csv) {$targetSemester}]({$downloadUrl})";
+            . "[📥 Unduh Rekap Kas Excel (.xlsx) {$periodLabel}]({$downloadUrl})";
+
+        if (!$isAllSemesters) {
+            $reply .= "\n[📂 Unduh Rekap Gabungan Semua Semester (.xlsx)]({$downloadAllUrl})";
+        }
+
+        return $reply;
     }
 
     /**

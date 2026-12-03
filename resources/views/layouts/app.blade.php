@@ -204,7 +204,7 @@
                     </svg>
                 </button>
                 <div class="flex items-center space-x-2">
-                    <span class="text-xs font-bold text-slate-900 sm:hidden">
+                    <span id="topbar-mobile-kelas" class="text-xs font-bold text-slate-900 sm:hidden">
                         Kelas {{ \App\Services\AcademicService::getKelasLabel() }}
                     </span>
                     <span class="text-xs font-bold text-slate-800 hidden sm:inline">
@@ -218,7 +218,7 @@
                 <span id="live-sync-clock" class="hidden lg:inline text-slate-500 font-mono tabular-nums">{{ \Carbon\Carbon::now()->translatedFormat('l, d F Y') }} &bull; {{ date('H:i') }} WIB</span>
                 <span class="hidden lg:inline text-slate-300" aria-hidden="true">|</span>
 
-                <span class="text-[11px] sm:text-xs font-semibold text-slate-700 whitespace-nowrap">
+                <span id="topbar-semester-label" class="text-[11px] sm:text-xs font-semibold text-slate-700 whitespace-nowrap">
                     <span class="hidden sm:inline">{{ \App\Services\AcademicService::getActiveSemester() }} (Kelas {{ \App\Services\AcademicService::getKelasLabel() }})</span>
                     <span class="sm:hidden">{{ \App\Services\AcademicService::getActiveSemester() }}</span>
                 </span>
@@ -467,46 +467,295 @@
             setInterval(updateLiveClock, 1000);
         }
 
-        // Real-Time Cross-Role & Cross-Tab Data Synchronization
+        // Real-Time Quiet In-Place DOM Synchronization & Zero-Reload CRUD Engine
         (function() {
-            let isSyncing = false;
-            function triggerSyncReload() {
-                if (isSyncing) return;
-                // Hindari reload jika user sedang aktif mengetik di form tabel utama
-                const activeEl = document.activeElement;
-                const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && activeEl.id !== 'chatbot-input';
-                if (isTyping) return;
+            window.__quietCrudEnabled = true;
 
-                isSyncing = true;
-                setTimeout(() => {
-                    window.location.reload();
-                }, 1000);
+            var syncInFlight = false;
+            var syncPending = false;
+            var tabSyncId = 'tab_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+
+            function broadcastQuietDataSync() {
+                try {
+                    if (typeof window.BroadcastChannel !== 'undefined') {
+                        var bc = new BroadcastChannel('ups_class_data_sync_channel');
+                        bc.postMessage({ type: 'DATA_SYNC', sourceTabId: tabSyncId, timestamp: Date.now() });
+                    }
+                    localStorage.setItem('ups_class_data_sync_timestamp', Date.now().toString());
+                } catch (e) {}
             }
 
+            window.broadcastClassDataSync = broadcastQuietDataSync;
+
+            function captureHorizontalScrolls(container) {
+                var positions = [];
+                if (!container) return positions;
+                container.querySelectorAll('.overflow-x-auto').forEach(function(el) {
+                    positions.push(el.scrollLeft || 0);
+                });
+                return positions;
+            }
+
+            function restoreHorizontalScrolls(container, positions) {
+                if (!container || !positions || !positions.length) return;
+                container.querySelectorAll('.overflow-x-auto').forEach(function(el, idx) {
+                    if (typeof positions[idx] === 'number') {
+                        el.scrollLeft = positions[idx];
+                    }
+                });
+            }
+
+            window.syncPageQuietly = function(options) {
+                var opts = options || {};
+                if (window.__sessionRedirecting) return Promise.resolve(false);
+
+                // Jika dipicu dari tab lain saat user sedang mengetik di formulir utama, tunda agar input tidak terganggu
+                if (opts.fromExternalTab) {
+                    var activeEl = document.activeElement;
+                    var isTypingInMain = activeEl && activeEl.closest('main') && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
+                    var hasOpenMainModal = !!document.querySelector('main [id^="modal-"]:not(.hidden)');
+                    if (isTypingInMain || hasOpenMainModal) {
+                        return Promise.resolve(false);
+                    }
+                }
+
+                if (syncInFlight) {
+                    syncPending = true;
+                    return Promise.resolve(false);
+                }
+
+                syncInFlight = true;
+                var savedScrollY = window.scrollY || window.pageYOffset || 0;
+                var mainEl = document.querySelector('main');
+                var savedTableScrolls = captureHorizontalScrolls(mainEl);
+
+                return fetch(window.location.href, {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    cache: 'no-store',
+                    headers: {
+                        'Accept': 'text/html',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-Quiet-Sync': '1'
+                    }
+                })
+                .then(function(res) {
+                    if (res.status === 401) {
+                        window.handleSessionExpired && window.handleSessionExpired(null);
+                        return null;
+                    }
+                    if (!res.ok) return null;
+                    if (res.redirected && res.url && res.url.indexOf('/login') !== -1) {
+                        window.handleSessionExpired && window.handleSessionExpired(res.url);
+                        return null;
+                    }
+                    return res.text();
+                })
+                .then(function(html) {
+                    if (!html) return false;
+                    var doc = new DOMParser().parseFromString(html, 'text/html');
+                    var freshMain = doc.querySelector('main');
+                    var currentMain = document.querySelector('main');
+                    if (freshMain && currentMain) {
+                        currentMain.innerHTML = freshMain.innerHTML;
+                    }
+
+                    // Sinkronkan label semester & kelas pada topbar secara senyap
+                    ['topbar-mobile-kelas', 'topbar-semester-label'].forEach(function(id) {
+                        var freshEl = doc.getElementById(id);
+                        var curEl = document.getElementById(id);
+                        if (freshEl && curEl) {
+                            curEl.innerHTML = freshEl.innerHTML;
+                        }
+                    });
+
+                    // Perbarui token CSRF jika ada yang baru dari server
+                    var freshMeta = doc.querySelector('meta[name="csrf-token"]');
+                    if (freshMeta && freshMeta.getAttribute('content') && typeof applyFreshCsrfToken === 'function') {
+                        applyFreshCsrfToken(freshMeta.getAttribute('content'));
+                    }
+
+                    if (typeof window.rebindDraggableModals === 'function') {
+                        window.rebindDraggableModals();
+                    }
+
+                    // Pertahankan posisi gulir layar dan tabel agar halaman tetap tenang
+                    window.scrollTo(0, savedScrollY);
+                    restoreHorizontalScrolls(document.querySelector('main'), savedTableScrolls);
+
+                    try {
+                        window.dispatchEvent(new CustomEvent('kas:page-synced', { detail: { timestamp: Date.now() } }));
+                    } catch (e) {}
+
+                    return true;
+                })
+                .catch(function() {
+                    return false;
+                })
+                .finally(function() {
+                    syncInFlight = false;
+                    if (syncPending) {
+                        syncPending = false;
+                        window.syncPageQuietly({ fromExternalTab: false });
+                    }
+                });
+            };
+
+            function isQuietCrudForm(form) {
+                if (!form || !form.tagName || form.tagName.toUpperCase() !== 'FORM') return false;
+                if (form.dataset.noQuietCrud === 'true') return false;
+                var method = (form.getAttribute('method') || 'GET').toUpperCase();
+                if (method !== 'POST') return false;
+                var action = (form.getAttribute('action') || '').trim();
+                if (!action) return false;
+                if (/\/(login|logout)(?:[?#]|$)/i.test(action)) return false;
+                return true;
+            }
+
+            function extractFirstError(data) {
+                if (data && data.errors && typeof data.errors === 'object') {
+                    var keys = Object.keys(data.errors);
+                    for (var i = 0; i < keys.length; i++) {
+                        var list = data.errors[keys[i]];
+                        if (Array.isArray(list) && list.length && list[0]) return String(list[0]);
+                        if (typeof list === 'string' && list) return list;
+                    }
+                }
+                if (data && data.message) return String(data.message);
+                return 'Terjadi kesalahan validasi saat menyimpan data.';
+            }
+
+            window.submitFormQuietly = function(form, triggerEl) {
+                if (!form || form.dataset.quietSubmitting === '1') return Promise.resolve(false);
+                form.dataset.quietSubmitting = '1';
+
+                var submitBtns = Array.prototype.slice.call(form.querySelectorAll('button[type="submit"], input[type="submit"]'));
+                submitBtns.forEach(function(btn) {
+                    btn.dataset.prevDisabled = btn.disabled ? '1' : '0';
+                    btn.disabled = true;
+                    btn.classList.add('opacity-60', 'cursor-wait');
+                });
+
+                function getCsrfToken() {
+                    var meta = document.querySelector('meta[name="csrf-token"]');
+                    return meta ? meta.getAttribute('content') : '';
+                }
+
+                function sendRequest(csrfToken) {
+                    var formData = new FormData(form);
+                    if (csrfToken) {
+                        formData.set('_token', csrfToken);
+                    }
+                    return fetch(form.action, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: {
+                            'Accept': 'application/json',
+                            'X-Requested-With': 'XMLHttpRequest',
+                            'X-Quiet-Crud': '1',
+                            'X-CSRF-TOKEN': csrfToken || ''
+                        },
+                        body: formData
+                    });
+                }
+
+                return sendRequest(getCsrfToken())
+                    .then(function(res) {
+                        if (res.status === 419 && typeof refreshCsrfToken === 'function') {
+                            return refreshCsrfToken(false).then(function(freshToken) {
+                                if (!freshToken) return res;
+                                return sendRequest(freshToken);
+                            });
+                        }
+                        return res;
+                    })
+                    .then(function(res) {
+                        if (res.status === 401) {
+                            return res.json().catch(function() { return {}; }).then(function(errData) {
+                                window.handleSessionExpired && window.handleSessionExpired(errData && errData.redirect ? errData.redirect : null);
+                                return { handled: true };
+                            });
+                        }
+                        return res.json()
+                            .catch(function() {
+                                return { success: res.ok, message: res.ok ? 'Perubahan berhasil disimpan.' : 'Gagal memproses permintaan.' };
+                            })
+                            .then(function(data) {
+                                return { ok: res.ok, status: res.status, data: data };
+                            });
+                    })
+                    .then(function(outcome) {
+                        if (!outcome || outcome.handled) return false;
+                        var data = outcome.data || {};
+                        if (outcome.ok && data.success !== false) {
+                            var parentModal = form.closest('[id^="modal-"]');
+                            if (parentModal) {
+                                parentModal.classList.add('hidden');
+                            }
+                            if (typeof window.showToast === 'function') {
+                                window.showToast('success', data.message || 'Perubahan berhasil disimpan.', { title: 'Berhasil Disimpan' });
+                            }
+                            broadcastQuietDataSync();
+                            return window.syncPageQuietly({ fromExternalTab: false });
+                        }
+
+                        var errMsg = extractFirstError(data);
+                        if (triggerEl && triggerEl.tagName === 'SELECT' && triggerEl.dataset.currentRole) {
+                            triggerEl.value = triggerEl.dataset.currentRole;
+                        }
+                        if (typeof window.showToast === 'function') {
+                            window.showToast('error', errMsg, { title: 'Validasi Gagal' });
+                        } else {
+                            alert(errMsg);
+                        }
+                        return false;
+                    })
+                    .catch(function() {
+                        if (triggerEl && triggerEl.tagName === 'SELECT' && triggerEl.dataset.currentRole) {
+                            triggerEl.value = triggerEl.dataset.currentRole;
+                        }
+                        if (typeof window.showToast === 'function') {
+                            window.showToast('error', 'Koneksi terganggu saat menyimpan data. Silakan coba lagi.', { title: 'Gagal Terhubung' });
+                        }
+                        return false;
+                    })
+                    .finally(function() {
+                        form.dataset.quietSubmitting = '0';
+                        submitBtns.forEach(function(btn) {
+                            btn.disabled = btn.dataset.prevDisabled === '1';
+                            btn.classList.remove('opacity-60', 'cursor-wait');
+                        });
+                        if (typeof window.hidePageLoader === 'function') {
+                            window.hidePageLoader();
+                        }
+                    });
+            };
+
+            document.addEventListener('submit', function(e) {
+                if (e.defaultPrevented) return;
+                var form = e.target;
+                if (!isQuietCrudForm(form)) return;
+                e.preventDefault();
+                window.submitFormQuietly(form, e.submitter || null);
+            });
+
             if (typeof window.BroadcastChannel !== 'undefined') {
-                const bc = new BroadcastChannel('ups_class_data_sync_channel');
-                bc.onmessage = function(ev) {
-                    if (ev.data && ev.data.type === 'DATA_SYNC') {
-                        triggerSyncReload();
+                var bcListener = new BroadcastChannel('ups_class_data_sync_channel');
+                bcListener.onmessage = function(ev) {
+                    if (ev.data && ev.data.type === 'DATA_SYNC' && ev.data.sourceTabId !== tabSyncId) {
+                        window.syncPageQuietly({ fromExternalTab: true });
                     }
                 };
             }
 
             window.addEventListener('storage', function(e) {
                 if (e.key === 'ups_class_data_sync_timestamp') {
-                    triggerSyncReload();
+                    window.syncPageQuietly({ fromExternalTab: true });
                 }
             });
 
             @if(session('success'))
-            // Jika halaman memuat pesan sukses mutasi form, broadcast ke role/tab lain
-            try {
-                if (typeof window.BroadcastChannel !== 'undefined') {
-                    const bc = new BroadcastChannel('ups_class_data_sync_channel');
-                    bc.postMessage({ type: 'DATA_SYNC', timestamp: Date.now() });
-                }
-                localStorage.setItem('ups_class_data_sync_timestamp', Date.now().toString());
-            } catch(e) {}
+            broadcastQuietDataSync();
             @endif
         })();
 
@@ -687,6 +936,8 @@
                 document.querySelectorAll('[id^="modal-"], #chatbot-image-modal').forEach(makeModalDraggable);
             }
 
+            window.rebindDraggableModals = bindAllModals;
+
             if (document.readyState === 'loading') {
                 document.addEventListener('DOMContentLoaded', bindAllModals);
             } else {
@@ -694,9 +945,35 @@
             }
         })();
 
-        // Anti-419: Auto-Refresh CSRF Token & Mitigasi Mobile BFCache
+        // Anti-419 & Sliding 10-Minute Active Presence Heartbeat
+        function applyFreshCsrfToken(token) {
+            if (!token) return;
+            var meta = document.querySelector('meta[name="csrf-token"]');
+            if (meta) meta.setAttribute('content', token);
+
+            document.querySelectorAll('input[name="_token"]').forEach(function(input) {
+                input.value = token;
+            });
+
+            if (typeof window.CSRF_TOKEN !== 'undefined') {
+                window.CSRF_TOKEN = token;
+            }
+        }
+
+        window.handleSessionExpired = function(redirectUrl) {
+            if (window.__sessionRedirecting) return;
+            window.__sessionRedirecting = true;
+            var target = redirectUrl || '{{ route("login") }}';
+            if (typeof window.showToast === 'function') {
+                window.showToast('warning', 'Sesi Anda berakhir otomatis setelah 10 menit tidak aktif. Mengarahkan ke halaman login...');
+            }
+            setTimeout(function() {
+                window.location.href = target;
+            }, 600);
+        };
+
         function refreshCsrfToken(forceReloadIfFailed) {
-            fetch('{{ route("csrf.token") }}', {
+            return fetch('{{ route("csrf.token") }}', {
                 method: 'GET',
                 credentials: 'same-origin',
                 headers: {
@@ -705,53 +982,156 @@
                 }
             })
             .then(function(res) {
+                if (res.status === 401) {
+                    return res.json().catch(function() { return {}; }).then(function(errData) {
+                        window.handleSessionExpired(errData && errData.redirect ? errData.redirect : null);
+                        return null;
+                    });
+                }
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 return res.json();
             })
             .then(function(data) {
                 if (data && data.token) {
-                    var meta = document.querySelector('meta[name="csrf-token"]');
-                    if (meta) meta.setAttribute('content', data.token);
-
-                    document.querySelectorAll('input[name="_token"]').forEach(function(input) {
-                        input.value = data.token;
-                    });
-
-                    if (typeof window.CSRF_TOKEN !== 'undefined') {
-                        window.CSRF_TOKEN = data.token;
-                    }
+                    applyFreshCsrfToken(data.token);
+                    return data.token;
                 }
+                return null;
             })
             .catch(function() {
                 if (forceReloadIfFailed) {
                     window.location.reload();
                 }
+                return null;
             });
         }
 
-        // 1. Mobile BFCache & Navigasi Riwayat: Trigger refresh saat pageshow
-        window.addEventListener('pageshow', function(event) {
-            if (event.persisted || (window.performance && window.performance.navigation.type === 2)) {
-                refreshCsrfToken(true);
+        @if(auth()->check())
+        (function() {
+            var HEARTBEAT_URL = '{{ route("session.heartbeat") }}';
+            var HEARTBEAT_INTERVAL_MS = 120000; // Perpanjang cookie 10 menit setiap 2 menit selama tab aktif & online
+            var ACTIVITY_THROTTLE_MS = 60000;
+            var IDLE_LIMIT_MS = 600000; // 10 menit
+            var lastSyncAt = Date.now();
+            var heartbeatInFlight = false;
+
+            function getCsrf() {
+                var meta = document.querySelector('meta[name="csrf-token"]');
+                return meta ? meta.getAttribute('content') : '';
             }
-        });
 
-        // 2. Mobile Tab Switch & Layar HP Nyala: Refresh token saat tab aktif kembali
-        document.addEventListener('visibilitychange', function() {
-            if (document.visibilityState === 'visible') {
-                refreshCsrfToken(false);
+            function sendSessionHeartbeat(forceCheck) {
+                if (window.__sessionRedirecting || heartbeatInFlight) return;
+                if (!forceCheck && (document.visibilityState !== 'visible' || navigator.onLine === false)) {
+                    return;
+                }
+                if (navigator.onLine === false) return;
+
+                heartbeatInFlight = true;
+                fetch(HEARTBEAT_URL, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        'Accept': 'application/json',
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRF-TOKEN': getCsrf()
+                    },
+                    body: '{}'
+                })
+                .then(function(res) {
+                    if (res.status === 401) {
+                        return res.json().catch(function() { return {}; }).then(function(errData) {
+                            window.handleSessionExpired(errData && errData.redirect ? errData.redirect : null);
+                            return null;
+                        });
+                    }
+                    if (res.status === 419) {
+                        return refreshCsrfToken(false).then(function(freshToken) {
+                            if (!freshToken) return null;
+                            return fetch(HEARTBEAT_URL, {
+                                method: 'POST',
+                                credentials: 'same-origin',
+                                headers: {
+                                    'Accept': 'application/json',
+                                    'Content-Type': 'application/json',
+                                    'X-Requested-With': 'XMLHttpRequest',
+                                    'X-CSRF-TOKEN': freshToken
+                                },
+                                body: '{}'
+                            }).then(function(retryRes) {
+                                if (retryRes.status === 401) {
+                                    window.handleSessionExpired(null);
+                                    return null;
+                                }
+                                return retryRes.ok ? retryRes.json() : null;
+                            });
+                        });
+                    }
+                    return res.ok ? res.json() : null;
+                })
+                .then(function(data) {
+                    if (data && data.active) {
+                        lastSyncAt = Date.now();
+                        if (data.token) {
+                            applyFreshCsrfToken(data.token);
+                        }
+                    }
+                })
+                .catch(function() {
+                    // Saat offline sementara, jangan paksa logout; cek ulang saat kembali online.
+                })
+                .finally(function() {
+                    heartbeatInFlight = false;
+                });
             }
-        });
 
-        // 3. Jendela browser kembali fokus
-        window.addEventListener('focus', function() {
-            refreshCsrfToken(false);
-        });
+            function onUserInteraction() {
+                if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
+                if ((Date.now() - lastSyncAt) >= ACTIVITY_THROTTLE_MS) {
+                    sendSessionHeartbeat(false);
+                }
+            }
 
-        // 4. Heartbeat interval: Refresh token setiap 5 menit agar sesi tidak kedaluwarsa
-        setInterval(function() {
-            refreshCsrfToken(false);
-        }, 300000);
+            ['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach(function(evt) {
+                window.addEventListener(evt, onUserInteraction, { passive: true });
+            });
+
+            // 1. Mobile BFCache & Navigasi Riwayat: verifikasi sesi saat halaman muncul kembali
+            window.addEventListener('pageshow', function(event) {
+                if (event.persisted || (window.performance && window.performance.navigation && window.performance.navigation.type === 2)) {
+                    sendSessionHeartbeat(true);
+                }
+            });
+
+            // 2. Kembali ke tab / layar HP menyala: cek langsung apakah sesi > 10 menit atau masih aktif
+            document.addEventListener('visibilitychange', function() {
+                if (document.visibilityState === 'visible') {
+                    sendSessionHeartbeat(true);
+                }
+            });
+
+            // 3. Jendela kembali fokus atau koneksi internet kembali online
+            window.addEventListener('focus', function() {
+                if ((Date.now() - lastSyncAt) >= ACTIVITY_THROTTLE_MS || (Date.now() - lastSyncAt) >= IDLE_LIMIT_MS) {
+                    sendSessionHeartbeat(true);
+                }
+            });
+
+            window.addEventListener('online', function() {
+                if (document.visibilityState === 'visible') {
+                    sendSessionHeartbeat(true);
+                }
+            });
+
+            // 4. Interval kehadiran online: hanya aktif saat pengguna benar-benar berada di tab web & online
+            setInterval(function() {
+                if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+                    sendSessionHeartbeat(false);
+                }
+            }, HEARTBEAT_INTERVAL_MS);
+        })();
+        @endif
 
         // 5. Pre-submit guard: pastikan token terbaru sebelum form dikirim
         document.addEventListener('submit', function(e) {

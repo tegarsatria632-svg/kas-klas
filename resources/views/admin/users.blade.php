@@ -459,7 +459,7 @@
                 </div>
                 <div>
                     <label class="block text-xs font-semibold text-slate-700 mb-1">Semester S1 <span class="text-rose-500">*</span></label>
-                    <select name="semester" id="create-user-semester" required class="w-full text-xs px-3 py-2 border {{ $errors->has('semester') ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300' }} rounded-lg focus:ring-2 focus:ring-slate-900">
+                    <select name="semester" id="create-user-semester" data-default-semester="{{ $activeClassSemester }}" required class="w-full text-xs px-3 py-2 border {{ $errors->has('semester') ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300' }} rounded-lg focus:ring-2 focus:ring-slate-900">
                         @foreach($semesters as $sem)
                             <option value="{{ $sem }}" {{ (old('semester') ? old('semester') === $sem : $sem === $activeClassSemester) ? 'selected' : '' }}>{{ $sem }}</option>
                         @endforeach
@@ -664,7 +664,7 @@
         const roleEl = document.getElementById('create-user-role');
         if (roleEl) roleEl.value = 'mahasiswa';
         const semEl = document.getElementById('create-user-semester');
-        if (semEl) semEl.value = @json($activeClassSemester);
+        if (semEl) semEl.value = semEl.dataset.defaultSemester || @json($activeClassSemester);
     }
 
     function openUserModal() {
@@ -688,7 +688,11 @@
         const prevRole = selectEl.dataset.currentRole || '';
         const selectedLabel = selectEl.options[selectEl.selectedIndex] ? selectEl.options[selectEl.selectedIndex].text : '';
         if (confirm('Apakah Anda yakin ingin mengubah peran pengguna ' + userName + ' menjadi ' + selectedLabel + '?')) {
-            selectEl.form.submit();
+            if (typeof window.submitFormQuietly === 'function') {
+                window.submitFormQuietly(selectEl.form, selectEl);
+            } else {
+                selectEl.form.submit();
+            }
         } else {
             selectEl.value = prevRole;
         }

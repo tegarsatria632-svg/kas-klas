@@ -129,12 +129,17 @@
             } catch (err) {}
         });
 
-        // Tampilkan loader saat formulir standar dikirim (bukan yang dibatalkan validasi)
+        // Tampilkan loader hanya untuk formulir navigasi penuh (bukan CRUD senyap in-place)
         document.addEventListener('submit', function(e) {
             if (e.defaultPrevented) return;
             const form = e.target;
             if (!form || form.dataset.noLoader === 'true') return;
             if (form.getAttribute('target') && form.getAttribute('target') !== '_self') return;
+            const method = (form.getAttribute('method') || 'GET').toUpperCase();
+            const action = (form.getAttribute('action') || '').trim();
+            if (window.__quietCrudEnabled && method === 'POST' && form.dataset.noQuietCrud !== 'true' && !/\/(login|logout)(?:[?#]|$)/i.test(action)) {
+                return;
+            }
             showLoader('Memproses data...');
         });
     })();

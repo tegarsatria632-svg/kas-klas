@@ -3007,41 +3007,33 @@
             if (response.ok && data && data.success) {
                 addAiMessage(data.reply, data.is_confirmation);
 
-                // SINKRONISASI REAL-TIME: Jika aksi CRUD berhasil dieksekusi,
-                // sinkronkan halaman dan seluruh tab/role pengguna secara otomatis
+                // SINKRONISASI REAL-TIME SENYAP: Perbarui tampilan halaman di tempat tanpa reload/pindah menu
                 if (data.action_executed) {
                     broadcastClassDataSync();
-                    sessionStorage.setItem('chatbot_keep_open_after_sync', 'true');
-                    try {
-                        sessionStorage.setItem('ups_pending_toast', JSON.stringify({
-                            type: 'success',
-                            title: 'Perubahan Berhasil',
-                            message: 'Data berhasil diperbarui melalui AI Assistant.'
-                        }));
-                    } catch (e) {}
                     if (typeof window.showToast === 'function') {
-                        window.showToast('success', 'Data berhasil diperbarui melalui AI Assistant.', { title: 'Perubahan Berhasil' });
+                        window.showToast('success', 'Data berhasil diperbarui dan disinkronkan secara otomatis.', { title: 'Perubahan Berhasil' });
                     }
-                    setTimeout(() => {
-                        window.location.reload();
-                    }, 1200);
+                    if (typeof window.syncPageQuietly === 'function') {
+                        window.syncPageQuietly({ fromExternalTab: false });
+                    }
                 }
             } else if (response.status === 401) {
-                addAiMessage('🔒 Sesi login Anda telah habis. Silakan muat ulang halaman dan masuk kembali untuk menggunakan AI Agent.');
-                if (typeof window.showToast === 'function') {
-                    window.showToast('warning', 'Sesi login Anda telah habis. Mengarahkan ke halaman login...');
+                addAiMessage('🔒 Sesi login Anda telah habis. Silakan masuk kembali untuk menggunakan Asisten.');
+                if (typeof window.handleSessionExpired === 'function') {
+                    window.handleSessionExpired('{{ route("login", ["timeout" => 1]) }}');
+                } else {
+                    setTimeout(() => {
+                        window.location.href = '{{ route("login", ["timeout" => 1]) }}';
+                    }, 1200);
                 }
-                setTimeout(() => {
-                    window.location.href = '{{ route("login") }}';
-                }, 1800);
             } else if (response.status === 419) {
-                addAiMessage('🔄 Token sesi halaman kedaluwarsa. Halaman akan dimuat ulang otomatis agar chatbot kembali sinkron...');
-                if (typeof window.showToast === 'function') {
-                    window.showToast('warning', 'Token sesi diperbarui otomatis. Memuat ulang halaman...');
+                if (typeof refreshCsrfToken === 'function') {
+                    refreshCsrfToken(false);
                 }
-                setTimeout(() => {
-                    window.location.reload();
-                }, 1500);
+                addAiMessage('🔄 Token keamanan diperbarui otomatis. Silakan kirim ulang pesan Anda.');
+                if (typeof window.showToast === 'function') {
+                    window.showToast('warning', 'Token sesi diperbarui otomatis. Silakan kirim ulang pesan Anda.');
+                }
             } else {
                 const validationMsg = (data && data.errors && data.errors.message && data.errors.message[0]) ? data.errors.message[0] : null;
                 const errMsg = (data && data.reply)
@@ -3125,6 +3117,10 @@
 
     // Broadcast sinkronisasi lintas-tab dan lintas-role
     function broadcastClassDataSync() {
+        if (typeof window.broadcastClassDataSync === 'function') {
+            window.broadcastClassDataSync();
+            return;
+        }
         try {
             if (typeof window.BroadcastChannel !== 'undefined') {
                 const bc = new BroadcastChannel('ups_class_data_sync_channel');
@@ -3508,12 +3504,24 @@
 
     async function fetchWithCsrfRetry(url, options) {
         let res = await fetch(url, options);
+        if (res.status === 401) {
+            if (typeof window.handleSessionExpired === 'function') {
+                window.handleSessionExpired('{{ route("login") }}');
+            }
+            return res;
+        }
         if (res.status === 419) {
             try {
                 const tokenRes = await fetch('{{ route("csrf.token") }}', {
                     credentials: 'same-origin',
                     headers: { 'Accept': 'application/json' },
                 });
+                if (tokenRes.status === 401) {
+                    if (typeof window.handleSessionExpired === 'function') {
+                        window.handleSessionExpired('{{ route("login") }}');
+                    }
+                    return tokenRes;
+                }
                 const tokenData = await tokenRes.json();
                 if (tokenData && tokenData.token) {
                     const fresh = tokenData.token;
@@ -4251,18 +4259,12 @@
 
                 if (data.action_executed) {
                     broadcastClassDataSync();
-                    sessionStorage.setItem('chatbot_keep_open_after_sync', 'true');
-                    try {
-                        sessionStorage.setItem('ups_pending_toast', JSON.stringify({
-                            type: 'success',
-                            title: 'Data Tersimpan',
-                            message: 'Data dari dokumen berhasil dicatat dan disinkronkan.'
-                        }));
-                    } catch (e) {}
                     if (typeof window.showToast === 'function') {
-                        window.showToast('success', 'Data dari dokumen berhasil dicatat.', { title: 'Data Tersimpan' });
+                        window.showToast('success', 'Data dari dokumen berhasil dicatat dan disinkronkan.', { title: 'Data Tersimpan' });
                     }
-                    setTimeout(() => { window.location.reload(); }, 1300);
+                    if (typeof window.syncPageQuietly === 'function') {
+                        window.syncPageQuietly({ fromExternalTab: false });
+                    }
                 }
                 return true;
             }

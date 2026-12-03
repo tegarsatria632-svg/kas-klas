@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Middleware\EnsureSessionActive;
 use App\Models\User;
 use App\Models\AuditLog;
 use App\Services\InputSecurityService;
@@ -190,8 +191,12 @@ class AuthController extends Controller
         // 3. Login berhasil: Bersihkan limiter percobaan gagal
         RateLimiter::clear($throttleKey);
 
-        Auth::login($user, $request->filled('remember'));
+        Auth::login($user, false);
         $request->session()->regenerate();
+
+        $now = time();
+        $request->session()->put('last_activity_at', $now);
+        $request->session()->put('activity_cookie_issued', true);
 
         AuditLog::record(
             'login_berhasil',
@@ -202,7 +207,18 @@ class AuthController extends Controller
         );
 
         return redirect()->intended(route('dashboard'))
-            ->with('success', "Selamat datang, {$user->name}! Anda berhasil masuk ke sistem.");
+            ->with('success', "Selamat datang, {$user->name}! Anda berhasil masuk ke sistem.")
+            ->withCookie(EnsureSessionActive::makeActivityCookie($now));
+    }
+
+    public function heartbeat(Request $request)
+    {
+        return response()->json([
+            'active' => true,
+            'expires_in' => EnsureSessionActive::IDLE_TIMEOUT_SECONDS,
+            'server_time' => time(),
+            'token' => csrf_token(),
+        ]);
     }
 
     public function logout(Request $request)
@@ -213,6 +229,7 @@ class AuthController extends Controller
 
         return redirect('/login')
             ->with('status', 'Anda telah berhasil keluar dari sistem.')
+            ->withCookie(EnsureSessionActive::makeForgetCookie())
             ->withHeaders([
                 'Cache-Control' => 'no-cache, no-store, must-revalidate, max-age=0',
                 'Pragma' => 'no-cache',
@@ -243,15 +260,22 @@ class AuthController extends Controller
         $currentMatches = Hash::check($validated['current_password'], $user->password)
             || hash_equals((string) $user->password, $validated['current_password']);
         if (!$currentMatches) {
-            return back()->withErrors([
-                'current_password' => 'Kata sandi saat ini yang Anda masukkan salah.',
-            ])->with('error_modal', 'change_password');
+            return $this->respondCrudError(
+                $request,
+                ['current_password' => 'Kata sandi saat ini yang Anda masukkan salah.'],
+                'change_password',
+                [],
+                false
+            );
         }
 
         $user->update([
             'password' => Hash::make($validated['new_password']),
         ]);
 
-        return back()->with('success', 'Kata sandi akun Anda berhasil diperbarui. Gunakan kata sandi baru untuk login berikutnya.');
+        return $this->respondCrudSuccess(
+            $request,
+            'Kata sandi akun Anda berhasil diperbarui. Gunakan kata sandi baru untuk login berikutnya.'
+        );
     }
 }

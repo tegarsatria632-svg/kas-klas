@@ -29,6 +29,11 @@ Route::get('/csrf-token', function () {
 Route::middleware('auth')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
 
+    // Heartbeat kehadiran online untuk memperpanjang cookie sesi 10 menit selama pengguna aktif di web
+    Route::post('/session/heartbeat', [AuthController::class, 'heartbeat'])
+        ->middleware('throttle:60,1')
+        ->name('session.heartbeat');
+
     // Pengaturan Sandi Mandiri (User Ganti Password Sendiri)
     Route::post('/password/update', [AuthController::class, 'updatePassword'])
         ->middleware('throttle:10,1')

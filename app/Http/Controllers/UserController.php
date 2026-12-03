@@ -119,7 +119,7 @@ class UserController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator)->withInput()->with('error_modal', 'user');
+            return $this->respondCrudError($request, $validator, 'user');
         }
 
         $nameTrimmed = trim((string) $request->name);
@@ -144,20 +144,25 @@ class UserController extends Controller
                 ]
             );
 
-            return back()
-                ->withErrors(['name' => 'Nama, NPM, atau tahun ajaran mengandung karakter atau pola skrip yang tidak diizinkan.'])
-                ->with('error_modal', 'user');
+            return $this->respondCrudError(
+                $request,
+                ['name' => 'Nama, NPM, atau tahun ajaran mengandung karakter atau pola skrip yang tidak diizinkan.'],
+                'user',
+                [],
+                false
+            );
         }
 
         // Proteksi Akun Ganda: Cek apakah nama lengkap yang persis sama sudah terdaftar dalam sistem
         $existingUserByName = User::whereRaw('LOWER(TRIM(name)) = ?', [strtolower($nameTrimmed)])->first();
         if ($existingUserByName) {
-            return back()
-                ->withInput()
-                ->withErrors([
+            return $this->respondCrudError(
+                $request,
+                [
                     'name' => "Nama '{$existingUserByName->name}' sudah terdaftar dalam sistem (NPM: {$existingUserByName->npm}, Role: {$existingUserByName->role}). Untuk menghindari akun ganda, gunakan nama yang berbeda atau berikan pembeda (seperti inisial nama belakang).",
-                ])
-                ->with('error_modal', 'user');
+                ],
+                'user'
+            );
         }
 
         $validated = $validator->validated();
@@ -176,7 +181,7 @@ class UserController extends Controller
             ['user_id' => $newUser->id, 'npm' => $newUser->npm, 'role' => $newUser->role, 'semester' => $newUser->semester]
         );
 
-        return redirect()->route('admin.users.index')->with('success', 'Akun mahasiswa/pengurus S1 Informatika berhasil didaftarkan.');
+        return $this->respondCrudSuccess($request, 'Akun mahasiswa/pengurus S1 Informatika berhasil didaftarkan.');
     }
 
     public function updateIdentity(Request $request, User $user)
@@ -202,11 +207,7 @@ class UserController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()
-                ->withErrors($validator)
-                ->withInput()
-                ->with('error_modal', 'edit_identity')
-                ->with('error_edit_user_id', $user->id);
+            return $this->respondCrudError($request, $validator, 'edit_identity', ['error_edit_user_id' => $user->id]);
         }
 
         $nameTrimmed = trim((string) $request->input('edit_name'));
@@ -227,10 +228,13 @@ class UserController extends Controller
                 ]
             );
 
-            return back()
-                ->withErrors(['edit_name' => 'Nama atau NPM mengandung karakter atau pola skrip yang tidak diizinkan.'])
-                ->with('error_modal', 'edit_identity')
-                ->with('error_edit_user_id', $user->id);
+            return $this->respondCrudError(
+                $request,
+                ['edit_name' => 'Nama atau NPM mengandung karakter atau pola skrip yang tidak diizinkan.'],
+                'edit_identity',
+                ['error_edit_user_id' => $user->id],
+                false
+            );
         }
 
         $existingByName = User::where('id', '!=', $user->id)
@@ -238,20 +242,21 @@ class UserController extends Controller
             ->first();
 
         if ($existingByName) {
-            return back()
-                ->withInput()
-                ->withErrors([
+            return $this->respondCrudError(
+                $request,
+                [
                     'edit_name' => "Nama '{$existingByName->name}' sudah terdaftar pada akun lain (NPM: {$existingByName->npm}). Gunakan pembeda agar tidak terjadi akun ganda.",
-                ])
-                ->with('error_modal', 'edit_identity')
-                ->with('error_edit_user_id', $user->id);
+                ],
+                'edit_identity',
+                ['error_edit_user_id' => $user->id]
+            );
         }
 
         $oldName = $user->name;
         $oldNpm = $user->npm;
 
         if ($oldName === $nameTrimmed && $oldNpm === $npmTrimmed) {
-            return redirect()->route('admin.users.index')->with('success', 'Tidak ada perubahan pada nama atau NPM akun.');
+            return $this->respondCrudSuccess($request, 'Tidak ada perubahan pada nama atau NPM akun.');
         }
 
         $user->update([
@@ -274,8 +279,10 @@ class UserController extends Controller
             ]
         );
 
-        return redirect()->route('admin.users.index')
-            ->with('success', "Identitas akun berhasil diperbarui menjadi '{$nameTrimmed}' (NPM: {$npmTrimmed}).");
+        return $this->respondCrudSuccess(
+            $request,
+            "Identitas akun berhasil diperbarui menjadi '{$nameTrimmed}' (NPM: {$npmTrimmed})."
+        );
     }
 
     public function updateRole(Request $request, User $user)
@@ -288,7 +295,7 @@ class UserController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator);
+            return $this->respondCrudError($request, $validator, null, [], false);
         }
 
         $validated = $validator->validated();
@@ -303,7 +310,7 @@ class UserController extends Controller
             ['user_id' => $user->id, 'old_role' => $oldRole, 'new_role' => $validated['role']]
         );
 
-        return redirect()->route('admin.users.index')->with('success', "Peran akun '{$user->name}' berhasil diperbarui menjadi {$validated['role']}.");
+        return $this->respondCrudSuccess($request, "Peran akun '{$user->name}' berhasil diperbarui menjadi {$validated['role']}.");
     }
 
     public function updateAcademic(Request $request, User $user)
@@ -320,7 +327,7 @@ class UserController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator)->with('error_modal', 'academic');
+            return $this->respondCrudError($request, $validator, 'academic', [], false);
         }
 
         $oldSemester = $user->semester;
@@ -348,7 +355,10 @@ class UserController extends Controller
             ]
         );
 
-        return redirect()->route('admin.users.index')->with('success', "Data akademik '{$user->name}' berhasil diperbarui ({$validated['semester']} - {$validated['status_akademik']}).");
+        return $this->respondCrudSuccess(
+            $request,
+            "Data akademik '{$user->name}' berhasil diperbarui ({$validated['semester']} - {$validated['status_akademik']})."
+        );
     }
 
     /**
@@ -366,7 +376,7 @@ class UserController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator)->with('error_modal', 'promote');
+            return $this->respondCrudError($request, $validator, 'promote', [], false);
         }
 
         $validated = $validator->validated();
@@ -453,7 +463,7 @@ class UserController extends Controller
             ['to_semester' => $toSemester, 'promoted' => $promotedCount, 'graduated' => $graduatedCount, 'carry_forward' => $saldoCarryForward]
         );
 
-        return redirect()->route('admin.users.index')->with('success', $message);
+        return $this->respondCrudSuccess($request, $message);
     }
 
     /**
@@ -470,7 +480,7 @@ class UserController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator);
+            return $this->respondCrudError($request, $validator, null, [], false);
         }
 
         $validated = $validator->validated();
@@ -497,8 +507,10 @@ class UserController extends Controller
             ['semester' => $validated['semester']]
         );
 
-        return redirect()->route('admin.users.index')
-            ->with('success', "Semester aktif kelas berhasil diubah menjadi {$validated['semester']} (Kelas {$kelasLabel}). Seluruh informasi dan data sistem kini tersinkronisasi.");
+        return $this->respondCrudSuccess(
+            $request,
+            "Semester aktif kelas berhasil diubah menjadi {$validated['semester']} (Kelas {$kelasLabel}). Seluruh informasi dan data sistem kini tersinkronisasi."
+        );
     }
 
     public function resetPassword(Request $request, User $user)
@@ -511,7 +523,7 @@ class UserController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return back()->withErrors($validator)->with('error_modal', 'reset_password');
+            return $this->respondCrudError($request, $validator, 'reset_password', [], false);
         }
 
         $validated = $validator->validated();
@@ -527,13 +539,19 @@ class UserController extends Controller
             ['user_id' => $user->id, 'npm' => $user->npm]
         );
 
-        return redirect()->route('admin.users.index')->with('success', "Password akun '{$user->name}' berhasil disetel ulang.");
+        return $this->respondCrudSuccess($request, "Password akun '{$user->name}' berhasil disetel ulang.");
     }
 
-    public function destroy(User $user)
+    public function destroy(Request $request, User $user)
     {
         if ($user->id === auth()->id()) {
-            return back()->withErrors(['error' => 'Anda tidak dapat menghapus akun Anda sendiri.']);
+            return $this->respondCrudError(
+                $request,
+                ['error' => 'Anda tidak dapat menghapus akun Anda sendiri.'],
+                null,
+                [],
+                false
+            );
         }
 
         $deletedId = $user->id;
@@ -560,7 +578,7 @@ class UserController extends Controller
             ]
         );
 
-        return redirect()->route('admin.users.index')->with('success', "Akun '{$deletedName}' berhasil dihapus dari sistem.");
+        return $this->respondCrudSuccess($request, "Akun '{$deletedName}' berhasil dihapus dari sistem.");
     }
 
     public function exportExcel()
