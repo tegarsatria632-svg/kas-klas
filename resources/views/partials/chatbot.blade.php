@@ -1369,16 +1369,16 @@
         color: #0f172a;
     }
 
-    /* Live Lens camera scanner modal */
+    /* Live Lens camera scanner modal (Light-surface aligned, draggable, WCAG AA, 3 breakpoints) */
     #chatbot-lens-modal {
         display: none;
         position: fixed;
         inset: 0;
         z-index: 100020;
-        background: rgba(15, 23, 42, 0.92);
+        background: rgba(15, 23, 42, 0.52);
         align-items: center;
         justify-content: center;
-        padding: 12px;
+        padding: 18px;
     }
 
     #chatbot-lens-modal.is-open {
@@ -1386,7 +1386,7 @@
     }
 
     #chatbot-lens-modal :focus-visible {
-        outline: 2px solid #93c5fd !important;
+        outline: 2px solid #0f172a !important;
         outline-offset: 2px !important;
     }
 
@@ -1397,16 +1397,22 @@
 
     .lens-shell {
         width: 100%;
-        max-width: 480px;
-        max-height: calc(100dvh - 24px);
-        background: #0f172a;
-        color: #ffffff;
+        max-width: 520px;
+        max-height: calc(100dvh - 36px);
+        background: #ffffff;
+        color: #0f172a;
         border-radius: 16px;
-        border: 1px solid #334155;
+        border: 1px solid #cbd5e1;
         display: flex;
         flex-direction: column;
         overflow: hidden;
-        box-shadow: 0 24px 64px rgba(2, 6, 23, 0.6);
+        box-shadow: 0 20px 44px rgba(15, 23, 42, 0.22);
+        will-change: transform;
+    }
+
+    .lens-shell.is-dragging {
+        user-select: none;
+        -webkit-user-select: none;
     }
 
     .lens-topbar {
@@ -1415,28 +1421,78 @@
         justify-content: space-between;
         gap: 10px;
         padding: 12px 14px;
-        background: #0f172a;
-        border-bottom: 1px solid #1e293b;
+        background: #f8fafc;
+        border-bottom: 1px solid #e2e8f0;
         flex-shrink: 0;
+        cursor: grab;
+        user-select: none;
+        -webkit-user-select: none;
+        touch-action: none;
+    }
+
+    .lens-topbar.is-dragging {
+        cursor: grabbing;
+    }
+
+    .lens-drag-lead {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+        flex: 1;
+    }
+
+    .lens-grip-handle {
+        width: 28px;
+        height: 44px;
+        border-radius: 8px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: #475569;
+        flex-shrink: 0;
+        cursor: grab;
+        background: transparent;
+        border: 1px solid transparent;
+        padding: 0;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .lens-grip-handle:hover {
+        background: #e2e8f0;
+        color: #0f172a;
+    }
+
+    .lens-topbar.is-dragging .lens-grip-handle {
+        cursor: grabbing;
+        background: #e2e8f0;
+        color: #0f172a;
+    }
+
+    .lens-topbar-title {
+        min-width: 0;
+        flex: 1;
     }
 
     .lens-topbar-title h4 {
         margin: 0;
-        font-size: 14px;
+        font-size: clamp(0.875rem, 1.2vw, 0.95rem);
         font-weight: 800;
-        color: #ffffff;
+        color: #0f172a;
+        line-height: 1.25;
     }
 
     .lens-topbar-title p {
         margin: 2px 0 0;
-        font-size: 11.5px;
-        color: #e2e8f0;
+        font-size: 0.75rem;
+        color: #475569;
+        line-height: 1.35;
     }
 
     .lens-topbar-actions {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 8px;
         flex-shrink: 0;
     }
 
@@ -1444,33 +1500,44 @@
         min-width: 44px;
         min-height: 44px;
         border-radius: 10px;
-        border: 1px solid #334155;
-        background: #1e293b;
-        color: #ffffff;
+        border: 1px solid #64748b;
+        background: #ffffff;
+        color: #0f172a;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         padding: 0;
-        transition: background-color 0.18s ease, border-color 0.18s ease;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
     }
 
     .lens-icon-btn:hover:not(:disabled) {
-        background: #334155;
-        border-color: #64748b;
+        background: #f1f5f9;
+        border-color: #0f172a;
+    }
+
+    .lens-icon-btn:active:not(:disabled) {
+        background: #e2e8f0;
+        transform: scale(0.97);
     }
 
     .lens-icon-btn.is-active {
-        background: #3143da;
-        border-color: #60a5fa;
+        background: #1d4ed8;
+        border-color: #1d4ed8;
+        color: #ffffff;
+    }
+
+    .lens-icon-btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
     }
 
     .lens-stage {
         position: relative;
         width: 100%;
         aspect-ratio: 4 / 3;
-        min-height: 240px;
-        max-height: 52dvh;
+        min-height: 220px;
+        max-height: 46dvh;
         background: #020617;
         overflow: hidden;
         display: flex;
@@ -1495,14 +1562,14 @@
 
     .lens-reticle {
         position: absolute;
-        inset: 14% 10%;
+        inset: 12% 9%;
         pointer-events: none;
     }
 
     .lens-corner {
         position: absolute;
-        width: 24px;
-        height: 24px;
+        width: 22px;
+        height: 22px;
         border-color: #ffffff;
         border-style: solid;
     }
@@ -1518,13 +1585,18 @@
         left: 6%;
         right: 6%;
         height: 2px;
-        background: #60a5fa;
+        background: #93c5fd;
         top: 12%;
-        animation: lens-sweep 2.2s ease-in-out infinite;
     }
 
     .lens-reticle.is-scanning .lens-scan-line {
         display: block;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+        .lens-reticle.is-scanning .lens-scan-line {
+            animation: lens-sweep 2.2s ease-in-out infinite;
+        }
     }
 
     @keyframes lens-sweep {
@@ -1532,19 +1604,35 @@
         50% { top: 88%; opacity: 1; }
     }
 
+    /* Dedicated status strip below viewfinder (zero text over bright camera feed) */
     .lens-status-bar {
-        position: absolute;
-        top: 10px;
-        left: 10px;
-        right: 10px;
-        padding: 6px 10px;
-        border-radius: 8px;
-        background: rgba(15, 23, 42, 0.92);
-        border: 1px solid #334155;
-        color: #ffffff;
-        font-size: 11.5px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 9px 14px;
+        background: #f1f5f9;
+        border-top: 1px solid #e2e8f0;
+        border-bottom: 1px solid #e2e8f0;
+        color: #0f172a;
+        font-size: 0.78rem;
         font-weight: 600;
         text-align: center;
+        line-height: 1.35;
+        flex-shrink: 0;
+    }
+
+    .lens-status-dot {
+        display: none;
+        width: 8px;
+        height: 8px;
+        border-radius: 9999px;
+        background: #047857;
+        flex-shrink: 0;
+    }
+
+    .lens-status-bar.is-live .lens-status-dot {
+        display: inline-block;
     }
 
     .lens-overlay-chips {
@@ -1564,11 +1652,11 @@
 
     .lens-chip {
         background: rgba(15, 23, 42, 0.94);
-        border: 1px solid #60a5fa;
+        border: 1px solid #93c5fd;
         color: #ffffff;
-        padding: 4px 9px;
+        padding: 4px 10px;
         border-radius: 8px;
-        font-size: 11px;
+        font-size: 0.72rem;
         font-weight: 600;
     }
 
@@ -1587,7 +1675,7 @@
         align-items: center;
         justify-content: center;
         text-align: center;
-        gap: 10px;
+        gap: 12px;
     }
 
     .lens-fallback-box.is-visible {
@@ -1596,47 +1684,63 @@
 
     .lens-fallback-box p {
         margin: 0;
-        font-size: 12.5px;
+        font-size: 0.82rem;
         color: #e2e8f0;
-        max-width: 320px;
+        max-width: 340px;
         line-height: 1.5;
     }
 
+    .lens-fallback-box .lens-btn-primary {
+        background: #1d4ed8;
+        color: #ffffff;
+    }
+
+    .lens-fallback-box .lens-btn-primary:hover:not(:disabled) {
+        background: #1e40af;
+    }
+
     .lens-footer {
-        padding: 12px 14px 14px;
-        background: #0f172a;
-        border-top: 1px solid #1e293b;
+        padding: 14px 16px 16px;
+        background: #ffffff;
         overflow-y: auto;
         flex: 1;
+        min-height: 0;
     }
 
     .lens-note-group {
-        margin-bottom: 10px;
+        margin-bottom: 12px;
     }
 
     .lens-note-group label {
         display: block;
-        font-size: 11px;
-        font-weight: 600;
-        color: #e2e8f0;
-        margin-bottom: 4px;
+        font-size: 0.78rem;
+        font-weight: 700;
+        color: #334155;
+        margin-bottom: 5px;
     }
 
     .lens-note-group input {
         width: 100%;
         box-sizing: border-box;
-        min-height: 40px;
-        padding: 8px 10px;
-        border-radius: 9px;
-        border: 1px solid #475569;
-        background: #1e293b;
-        color: #ffffff;
-        font-size: 12.5px;
+        min-height: 44px;
+        padding: 9px 12px;
+        border-radius: 10px;
+        border: 1px solid #64748b;
+        background: #ffffff;
+        color: #0f172a;
+        font-size: 0.85rem;
         font-family: 'Plus Jakarta Sans', sans-serif;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
 
     .lens-note-group input::placeholder {
-        color: #cbd5e1;
+        color: #475569;
+    }
+
+    .lens-note-group input:focus {
+        border-color: #0f172a;
+        box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.14);
+        outline: none;
     }
 
     .lens-btn-row {
@@ -1647,51 +1751,73 @@
 
     .lens-btn-secondary {
         min-height: 44px;
-        padding: 8px 10px;
+        padding: 9px 12px;
         border-radius: 10px;
-        border: 1px solid #475569;
-        background: #1e293b;
-        color: #ffffff;
-        font-size: 11.5px;
+        border: 1px solid #64748b;
+        background: #ffffff;
+        color: #334155;
+        font-size: 0.78rem;
         font-weight: 700;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 5px;
+        gap: 6px;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
     }
 
     .lens-btn-secondary:hover:not(:disabled) {
-        background: #334155;
+        background: #f1f5f9;
+        border-color: #0f172a;
+        color: #0f172a;
+    }
+
+    .lens-btn-secondary:active:not(:disabled) {
+        background: #e2e8f0;
+        transform: scale(0.98);
     }
 
     .lens-btn-secondary.is-auto-on {
         background: #047857;
-        border-color: #34d399;
+        border-color: #047857;
+        color: #ffffff;
+    }
+
+    .lens-btn-secondary.is-auto-on:hover:not(:disabled) {
+        background: #065f46;
+        border-color: #065f46;
+        color: #ffffff;
     }
 
     .lens-btn-primary {
         min-height: 44px;
-        padding: 8px 12px;
+        padding: 9px 14px;
         border-radius: 10px;
-        border: none;
-        background: #3143da;
+        border: 1px solid transparent;
+        background: #0f172a;
         color: #ffffff;
-        font-size: 12px;
+        font-size: 0.82rem;
         font-weight: 800;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         gap: 6px;
+        transition: background-color 0.15s ease, transform 0.1s ease;
     }
 
     .lens-btn-primary:hover:not(:disabled) {
-        background: #1d4ed8;
+        background: #1e293b;
+    }
+
+    .lens-btn-primary:active:not(:disabled) {
+        background: #020617;
+        transform: scale(0.98);
     }
 
     .lens-btn-primary:disabled,
-    .lens-btn-secondary:disabled {
+    .lens-btn-secondary:disabled,
+    .lens-btn-confirm:disabled {
         opacity: 0.5;
         cursor: not-allowed;
     }
@@ -1707,13 +1833,13 @@
     }
 
     .lens-result-summary {
-        background: #1e293b;
-        border: 1px solid #334155;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
         border-radius: 10px;
-        padding: 10px;
-        font-size: 12px;
-        color: #ffffff;
-        line-height: 1.45;
+        padding: 12px;
+        font-size: 0.82rem;
+        color: #0f172a;
+        line-height: 1.5;
     }
 
     .lens-result-actions {
@@ -1728,23 +1854,34 @@
 
     .lens-btn-confirm {
         min-height: 44px;
-        padding: 10px 12px;
+        padding: 10px 14px;
         border-radius: 10px;
-        border: none;
+        border: 1px solid transparent;
         background: #047857;
         color: #ffffff;
-        font-size: 12.5px;
+        font-size: 0.84rem;
         font-weight: 800;
         cursor: pointer;
+        transition: background-color 0.15s ease, transform 0.1s ease;
     }
 
     .lens-btn-confirm:hover:not(:disabled) {
         background: #065f46;
     }
 
+    .lens-btn-confirm:active:not(:disabled) {
+        transform: scale(0.98);
+    }
+
     @media (prefers-reduced-motion: reduce) {
-        .lens-scan-line {
+        .lens-scan-line,
+        .lens-icon-btn,
+        .lens-btn-primary,
+        .lens-btn-secondary,
+        .lens-btn-confirm,
+        .lens-grip-handle {
             animation: none !important;
+            transition: none !important;
         }
     }
     @endif
@@ -1860,15 +1997,39 @@
         }
 
         #chatbot-lens-modal {
-            padding: 0;
+            padding: 10px;
         }
 
         .lens-shell {
-            max-width: 100%;
-            height: 100dvh;
-            max-height: 100dvh;
-            border-radius: 0;
-            border: none;
+            max-width: calc(100vw - 20px);
+            max-height: calc(100dvh - 20px);
+            border-radius: 14px;
+        }
+
+        .lens-topbar {
+            padding: 10px 12px;
+        }
+
+        .lens-topbar-title p {
+            font-size: 0.72rem;
+        }
+
+        .lens-stage {
+            min-height: 185px;
+            max-height: 36dvh;
+        }
+
+        .lens-status-bar {
+            padding: 7px 12px;
+            font-size: 0.74rem;
+        }
+
+        .lens-footer {
+            padding: 10px 12px 12px;
+        }
+
+        .lens-note-group input {
+            font-size: 16px;
         }
 
         .lens-btn-row {
@@ -1890,6 +2051,21 @@
             max-height: calc(100vh - 100px);
             max-height: calc(100dvh - 100px);
         }
+
+        @if(auth()->check() && in_array(auth()->user()->role ?? 'mahasiswa', ['admin', 'ketua', 'bendahara'], true))
+        #chatbot-lens-modal {
+            padding: 16px;
+        }
+
+        .lens-shell {
+            max-width: 500px;
+            max-height: calc(100dvh - 32px);
+        }
+
+        .lens-stage {
+            max-height: 44dvh;
+        }
+        @endif
     }
 </style>
 
@@ -2262,17 +2438,33 @@
 </div>
 
 @if($canUseDocTools)
-{{-- Modal Pemindai Kamera Dokumen Langsung --}}
+{{-- Modal Pemindai Kamera Dokumen Langsung (Draggable mouse, touch & keyboard) --}}
 <div id="chatbot-lens-modal"
      role="dialog"
      aria-modal="true"
      aria-labelledby="chatbot-lens-title"
      onclick="if(event.target===this){closeChatbotLensModal();}">
-    <div class="lens-shell" onclick="event.stopPropagation()">
-        <div class="lens-topbar">
-            <div class="lens-topbar-title">
-                <h4 id="chatbot-lens-title">Pemindai Kamera Langsung</h4>
-                <p>{{ $userRole === 'bendahara' ? 'Arahkan ke nota belanja, bukti transfer, atau daftar iuran' : 'Arahkan ke daftar nama dan NPM mahasiswa' }}</p>
+    <div id="lens-dialog-shell" class="lens-shell" onclick="event.stopPropagation()">
+        <div id="lens-drag-header"
+             class="lens-topbar"
+             data-lens-drag-handle
+             title="Tahan dan geser untuk memindahkan posisi, klik ganda untuk reset ke tengah">
+            <div class="lens-drag-lead">
+                <button type="button"
+                        id="lens-grip-btn"
+                        class="lens-grip-handle"
+                        aria-label="Geser posisi popup kamera dengan mouse, sentuhan, atau tombol panah; tekan 0 untuk reset ke tengah"
+                        title="Geser popup kamera (panah atau drag; tekan 0 untuk reset)">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <circle cx="5.5" cy="3.5" r="1.25"/><circle cx="10.5" cy="3.5" r="1.25"/>
+                        <circle cx="5.5" cy="8" r="1.25"/><circle cx="10.5" cy="8" r="1.25"/>
+                        <circle cx="5.5" cy="12.5" r="1.25"/><circle cx="10.5" cy="12.5" r="1.25"/>
+                    </svg>
+                </button>
+                <div class="lens-topbar-title">
+                    <h4 id="chatbot-lens-title">Pemindai Kamera Langsung</h4>
+                    <p>{{ $userRole === 'bendahara' ? 'Arahkan ke nota belanja, bukti transfer, atau daftar iuran' : 'Arahkan ke daftar nama dan NPM mahasiswa' }}</p>
+                </div>
             </div>
             <div class="lens-topbar-actions">
                 <button type="button" id="lens-flip-btn" class="lens-icon-btn" onclick="switchLensCamera()" aria-label="Ganti kamera depan atau belakang" title="Ganti Kamera">
@@ -2307,16 +2499,17 @@
                 <span class="lens-scan-line"></span>
             </div>
 
-            <div id="lens-status-bar" class="lens-status-bar" role="status" aria-live="polite">
-                Menyiapkan kamera...
-            </div>
-
             <div id="lens-overlay-chips" class="lens-overlay-chips"></div>
 
             <div id="lens-fallback-box" class="lens-fallback-box">
                 <p id="lens-fallback-text">Kamera belum tersedia pada perangkat atau izin kamera ditolak. Anda tetap dapat memilih foto nota atau berkas langsung dari penyimpanan.</p>
                 <button type="button" class="lens-btn-primary" onclick="pickFileFromLensFallback()">Pilih Foto atau Berkas</button>
             </div>
+        </div>
+
+        <div id="lens-status-bar" class="lens-status-bar" role="status" aria-live="polite">
+            <span class="lens-status-dot" aria-hidden="true"></span>
+            <span id="lens-status-text">Menyiapkan kamera...</span>
         </div>
 
         <div class="lens-footer">
@@ -2330,7 +2523,7 @@
                         Pindai Otomatis
                     </button>
                     <button type="button" id="lens-capture-btn" class="lens-btn-primary" onclick="captureLensManual()">
-                        Jepret & Baca
+                        Jepret &amp; Baca
                     </button>
                     <button type="button" id="lens-gallery-btn" class="lens-btn-secondary" onclick="pickFileFromLensFallback()">
                         Galeri
@@ -2343,7 +2536,7 @@
                 <div id="lens-result-warnings" class="chatbot-draft-alert" style="display:none; margin:0;"></div>
                 <div class="lens-result-actions">
                     <button type="button" id="lens-quick-confirm-btn" class="lens-btn-confirm is-span-2" onclick="confirmLensDraftDirectly()">
-                        Konfirmasi & Simpan ke Database
+                        Konfirmasi &amp; Simpan ke Database
                     </button>
                     <button type="button" id="lens-send-chat-btn" class="lens-btn-secondary" onclick="moveLensDraftToChat()">
                         Edit Rincian di Chat
@@ -4346,8 +4539,16 @@
 
     // Pemindai kamera dokumen langsung
     function setLensStatus(message) {
-        const el = document.getElementById('lens-status-bar');
-        if (el) el.textContent = message;
+        const textEl = document.getElementById('lens-status-text');
+        const barEl = document.getElementById('lens-status-bar');
+        if (textEl) {
+            textEl.textContent = message;
+        } else if (barEl) {
+            barEl.textContent = message;
+        }
+        if (barEl) {
+            barEl.classList.toggle('is-live', Boolean(lensAutoActive || lensRequestBusy));
+        }
     }
 
     function stopLensStream() {
@@ -4433,10 +4634,143 @@
         }
     }
 
+    let lensDragX = 0;
+    let lensDragY = 0;
+    let lensPrevFocusEl = null;
+
+    function applyLensDialogPosition(nextX, nextY) {
+        const dialog = document.getElementById('lens-dialog-shell');
+        if (!dialog) return;
+        const rect = dialog.getBoundingClientRect();
+        const curX = lensDragX;
+        const curY = lensDragY;
+        const baseLeft = rect.left - curX;
+        const baseTop = rect.top - curY;
+        const keepVisibleX = Math.min(96, rect.width * 0.45);
+        const minX = (keepVisibleX - rect.width) - baseLeft;
+        const maxX = (window.innerWidth - keepVisibleX) - baseLeft;
+        const minY = 8 - baseTop;
+        const maxY = (window.innerHeight - 64) - baseTop;
+
+        lensDragX = Math.max(minX, Math.min(maxX, nextX));
+        lensDragY = Math.max(minY, Math.min(maxY, nextY));
+        dialog.style.transform = 'translate3d(' + lensDragX + 'px, ' + lensDragY + 'px, 0)';
+    }
+
+    function resetLensDialogPosition() {
+        const dialog = document.getElementById('lens-dialog-shell');
+        lensDragX = 0;
+        lensDragY = 0;
+        if (dialog) {
+            dialog.style.transform = '';
+            dialog.classList.remove('is-dragging');
+        }
+        const header = document.getElementById('lens-drag-header');
+        if (header) header.classList.remove('is-dragging');
+    }
+
+    (function initLensDraggableAndFocusTrap() {
+        const modal = document.getElementById('chatbot-lens-modal');
+        const dialog = document.getElementById('lens-dialog-shell');
+        const header = document.getElementById('lens-drag-header');
+        const gripBtn = document.getElementById('lens-grip-btn');
+        const noteInput = document.getElementById('lens-note-input');
+        if (!modal || !dialog || !header) return;
+
+        let dragging = false;
+        let startX = 0;
+        let startY = 0;
+        let originX = 0;
+        let originY = 0;
+
+        header.addEventListener('pointerdown', function(e) {
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            if (e.target.closest('.lens-topbar-actions')) return;
+            dragging = true;
+            startX = e.clientX;
+            startY = e.clientY;
+            originX = lensDragX;
+            originY = lensDragY;
+            dialog.classList.add('is-dragging');
+            header.classList.add('is-dragging');
+            try { header.setPointerCapture(e.pointerId); } catch (err) {}
+            e.preventDefault();
+        });
+
+        header.addEventListener('pointermove', function(e) {
+            if (!dragging) return;
+            applyLensDialogPosition(originX + (e.clientX - startX), originY + (e.clientY - startY));
+        });
+
+        function finishDrag(e) {
+            if (!dragging) return;
+            dragging = false;
+            dialog.classList.remove('is-dragging');
+            header.classList.remove('is-dragging');
+            try { header.releasePointerCapture(e.pointerId); } catch (err) {}
+        }
+
+        header.addEventListener('pointerup', finishDrag);
+        header.addEventListener('pointercancel', finishDrag);
+        header.addEventListener('dblclick', function(e) {
+            if (e.target.closest('.lens-topbar-actions')) return;
+            resetLensDialogPosition();
+        });
+
+        // Keyboard fallback for dragging (Arrow keys move 24px, '0' resets to center)
+        if (gripBtn) {
+            gripBtn.addEventListener('keydown', function(e) {
+                const step = e.shiftKey ? 48 : 24;
+                if (e.key === 'ArrowLeft') { e.preventDefault(); applyLensDialogPosition(lensDragX - step, lensDragY); }
+                else if (e.key === 'ArrowRight') { e.preventDefault(); applyLensDialogPosition(lensDragX + step, lensDragY); }
+                else if (e.key === 'ArrowUp') { e.preventDefault(); applyLensDialogPosition(lensDragX, lensDragY - step); }
+                else if (e.key === 'ArrowDown') { e.preventDefault(); applyLensDialogPosition(lensDragX, lensDragY + step); }
+                else if (e.key === '0' || e.key === 'Home') { e.preventDefault(); resetLensDialogPosition(); }
+            });
+        }
+
+        // Keep mobile on-screen keyboard from covering the note input
+        if (noteInput) {
+            noteInput.addEventListener('focus', function() {
+                setTimeout(function() {
+                    try { noteInput.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (err) {}
+                }, 220);
+            });
+        }
+
+        // Modal Tab focus trap (WCAG 2.1.2 / R-32)
+        modal.addEventListener('keydown', function(e) {
+            if (e.key !== 'Tab' || !modal.classList.contains('is-open')) return;
+            const focusables = Array.prototype.slice.call(
+                dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')
+            ).filter(function(el) {
+                return el.offsetParent !== null && window.getComputedStyle(el).display !== 'none';
+            });
+            if (!focusables.length) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
+                e.preventDefault();
+                last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+                e.preventDefault();
+                first.focus();
+            }
+        });
+
+        window.addEventListener('resize', function() {
+            if (modal.classList.contains('is-open') && (lensDragX !== 0 || lensDragY !== 0)) {
+                applyLensDialogPosition(lensDragX, lensDragY);
+            }
+        });
+    })();
+
     window.openChatbotLensModal = function() {
         const modal = document.getElementById('chatbot-lens-modal');
         if (!modal) return;
+        lensPrevFocusEl = document.activeElement;
         lensActiveDraft = null;
+        resetLensDialogPosition();
         modal.classList.add('is-open');
         document.body.style.overflow = 'hidden';
         startLensCamera();
@@ -4450,7 +4784,12 @@
         stopLensStream();
         const modal = document.getElementById('chatbot-lens-modal');
         if (modal) modal.classList.remove('is-open');
+        resetLensDialogPosition();
         document.body.style.overflow = '';
+        if (lensPrevFocusEl && typeof lensPrevFocusEl.focus === 'function') {
+            try { lensPrevFocusEl.focus(); } catch (err) {}
+        }
+        lensPrevFocusEl = null;
     };
 
     window.switchLensCamera = function() {
@@ -4666,7 +5005,7 @@
         }
 
         if (summaryEl) {
-            summaryEl.innerHTML = `<strong>${escapeHtml(draft.title)}</strong><div style="margin-top:4px; color:#e2e8f0;">${escapeHtml(draft.summary || '')}</div>`;
+            summaryEl.innerHTML = `<strong style="color:#0f172a;">${escapeHtml(draft.title)}</strong><div style="margin-top:4px; color:#334155;">${escapeHtml(draft.summary || '')}</div>`;
         }
 
         if (warnEl) {
