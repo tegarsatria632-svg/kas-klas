@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\DataSyncService;
 use Illuminate\Contracts\Validation\Validator as ValidatorContract;
 use Illuminate\Http\Request;
 
@@ -21,9 +22,11 @@ abstract class Controller
     protected function respondCrudSuccess(Request $request, string $message, array $extra = [])
     {
         if ($this->isQuietCrudRequest($request)) {
+            $actor = $request->user() ?: auth()->user();
             return response()->json(array_merge([
                 'success' => true,
                 'message' => $message,
+                'sync_version' => DataSyncService::getVersionToken($actor),
             ], $extra), 200);
         }
 

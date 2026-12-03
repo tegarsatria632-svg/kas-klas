@@ -6,6 +6,7 @@ use App\Http\Controllers\ChatbotController;
 use App\Http\Controllers\ChatbotDocumentController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\KasController;
+use App\Http\Controllers\SyncController;
 use App\Http\Controllers\UserController;
 use Illuminate\Support\Facades\Route;
 
@@ -33,6 +34,11 @@ Route::middleware('auth')->group(function () {
     Route::post('/session/heartbeat', [AuthController::class, 'heartbeat'])
         ->middleware('throttle:60,1')
         ->name('session.heartbeat');
+
+    // Endpoint ringan versi sinkronisasi real-time lintas perangkat, browser, dan peran
+    Route::get('/sync/version', [SyncController::class, 'version'])
+        ->middleware('throttle:120,1')
+        ->name('sync.version');
 
     // Pengaturan Sandi Mandiri (User Ganti Password Sendiri)
     Route::post('/password/update', [AuthController::class, 'updatePassword'])

@@ -7,7 +7,10 @@ use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cookie;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Cookie as SymfonyCookie;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class EnsureSessionActive
 {
@@ -27,7 +30,7 @@ class EnsureSessionActive
         }
 
         $now = time();
-        $isPassiveCsrf = $request->is('csrf-token');
+        $isPassiveCheck = $request->is('csrf-token') || $request->is('sync/version');
 
         $sessionLastActive = $request->session()->get('last_activity_at');
         $cookieIssued = (bool) $request->session()->get('activity_cookie_issued', false);
@@ -83,7 +86,7 @@ class EnsureSessionActive
                 || $request->ajax()
                 || $request->is('session/heartbeat')
                 || $request->is('chatbot/*')
-                || $isPassiveCsrf
+                || $isPassiveCheck
             ) {
                 return response()->json([
                     'success' => false,
@@ -99,14 +102,30 @@ class EnsureSessionActive
         }
 
         // User is still active online: slide both the server timestamp and 10-minute encrypted cookie.
-        // Passive /csrf-token requests do not extend the inactivity timer.
-        if (!$isPassiveCsrf) {
+        // Passive /csrf-token and /sync/version checks do not extend the inactivity timer.
+        if (!$isPassiveCheck) {
             $request->session()->put('last_activity_at', $now);
             $request->session()->put('activity_cookie_issued', true);
             Cookie::queue(self::makeActivityCookie($now));
         }
 
-        return $next($request);
+        $response = $next($request);
+
+        // Enforce no-store cache headers on authenticated HTML/JSON responses so browser cache or
+        // mobile BFCache never serves stale kas/user/arsip pages when switching menus.
+        if (
+            $response instanceof Response
+            && !($response instanceof BinaryFileResponse)
+            && !($response instanceof StreamedResponse)
+            && !$request->is('kas/nota/*')
+            && !$request->is('chatbot/draft/*/preview')
+        ) {
+            $response->headers->set('Cache-Control', 'private, no-cache, no-store, must-revalidate, max-age=0');
+            $response->headers->set('Pragma', 'no-cache');
+            $response->headers->set('Expires', '0');
+        }
+
+        return $response;
     }
 
     /**

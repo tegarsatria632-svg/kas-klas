@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
+    @if(auth()->check())
+    <meta name="app-sync-version" content="{{ \App\Services\DataSyncService::getVersionToken(auth()->user()) }}">
+    @endif
     <title>@yield('title', 'Sistem Pengelolaan Kas') - S1 Informatika UPS Tegal</title>
     <!-- Production Compiled Tailwind CSS (High-Performance Static Asset, Zero-JS) -->
     <link rel="stylesheet" href="{{ asset('css/app.css') }}">
@@ -95,7 +98,7 @@
                 </div>
                 <div class="min-w-0 flex-1">
                     <div class="text-[15px] md:text-[15px] font-extrabold text-white tracking-tight leading-tight">S1 Informatika</div>
-                    <div class="text-[11px] md:text-xs font-medium text-slate-300 truncate mt-0.5">Kelas {{ \App\Services\AcademicService::getKelasLabel() }} &bull; UPS Tegal</div>
+                    <div id="sidebar-kelas-label" class="text-[11px] md:text-xs font-medium text-slate-300 truncate mt-0.5">Kelas {{ \App\Services\AcademicService::getKelasLabel() }} &bull; UPS Tegal</div>
                 </div>
             </div>
             <button onclick="toggleSidebar()" class="md:hidden text-slate-300 hover:text-white p-2 hover:bg-slate-800 rounded-lg transition shrink-0 ml-1" title="Tutup Menu" aria-label="Tutup Menu Navigasi">
@@ -107,7 +110,7 @@
 
         <!-- Navigation Menu & Actions (Clean Flat Navigation, Tanpa Kotak Pill) -->
         <div class="py-3 px-2 md:px-3 flex-1 overflow-y-auto custom-scrollbar">
-            <nav class="space-y-0.5">
+            <nav id="sidebar-nav" class="space-y-0.5">
                 <a href="{{ route('dashboard') }}" 
                    class="flex items-center px-3 py-2 rounded-md border-l-2 text-[13px] transition-colors duration-150 {{ request()->routeIs('dashboard') ? 'border-slate-900 bg-slate-100/90 text-slate-950 font-bold' : 'border-transparent text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-medium' }}">
                     <svg class="w-4 h-4 mr-3 shrink-0 {{ request()->routeIs('dashboard') ? 'text-slate-900' : 'text-slate-500' }}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -161,7 +164,7 @@
 
         <!-- 3. FOOTER PINNED (Flat & Seamless, Tanpa Kotak) -->
         @if(auth()->check())
-        <div class="px-4 py-3 border-t border-slate-200 bg-white shrink-0 space-y-2">
+        <div id="sidebar-user-card" class="px-4 py-3 border-t border-slate-200 bg-white shrink-0 space-y-2">
             <div class="flex items-baseline justify-between gap-2">
                 <div class="min-w-0">
                     <div class="text-xs font-bold text-slate-900 truncate">{{ auth()->user()->name }}</div>
@@ -190,7 +193,7 @@
     </aside>
 
     <!-- Main Workspace -->
-    <div class="flex-1 flex flex-col min-w-0 min-h-screen md:min-h-0 md:h-screen md:overflow-y-auto custom-scrollbar">
+    <div id="workspace-scroll-container" class="flex-1 flex flex-col min-w-0 min-h-screen md:min-h-0 md:h-screen md:overflow-y-auto custom-scrollbar">
         <!-- Top App Bar (Clean Inline Metadata, Tanpa 3 Kotak Badge Bertumpuk) -->
         <header class="h-14 bg-white border-b border-slate-200 flex items-center px-3 sm:px-5 justify-between sticky top-0 z-20 shrink-0">
             <div class="flex items-center space-x-2.5">
@@ -225,7 +228,7 @@
 
                 @if(auth()->check())
                 <span class="text-slate-300" aria-hidden="true">&bull;</span>
-                <span class="text-[10.5px] sm:text-[11px] font-bold uppercase tracking-wider whitespace-nowrap
+                <span id="topbar-role-badge" class="text-[10.5px] sm:text-[11px] font-bold uppercase tracking-wider whitespace-nowrap
                     @if(auth()->user()->role === 'admin') text-purple-700
                     @elseif(auth()->user()->role === 'bendahara') text-emerald-700
                     @elseif(auth()->user()->role === 'ketua') text-sky-700
@@ -282,7 +285,7 @@
                 @csrf
 
                 <!-- User Info Card -->
-                <div class="bg-slate-50 p-3 rounded-lg border border-slate-200 flex items-center justify-between">
+                <div id="modal-change-password-user-card" class="bg-slate-50 p-3 rounded-lg border border-slate-200 flex items-center justify-between">
                     <div>
                         <div class="text-xs font-semibold text-slate-800">{{ auth()->user()->name }}</div>
                         <div class="text-[11px] text-slate-500 font-mono">NPM: {{ auth()->user()->npm }}</div>
@@ -473,19 +476,46 @@
 
             var syncInFlight = false;
             var syncPending = false;
+            var deferredSyncNeeded = false;
+            var versionPollInFlight = false;
             var tabSyncId = 'tab_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            var versionMetaInit = document.querySelector('meta[name="app-sync-version"]');
+            window.__lastSyncedVersion = versionMetaInit ? (versionMetaInit.getAttribute('content') || '') : '';
 
-            function broadcastQuietDataSync() {
+            function updateStoredSyncVersion(version) {
+                if (!version) return;
+                window.__lastSyncedVersion = String(version);
+                var meta = document.querySelector('meta[name="app-sync-version"]');
+                if (meta) {
+                    meta.setAttribute('content', String(version));
+                }
+            }
+
+            function broadcastQuietDataSync(version) {
                 try {
+                    var payload = {
+                        type: 'DATA_SYNC',
+                        sourceTabId: tabSyncId,
+                        version: version || window.__lastSyncedVersion || '',
+                        timestamp: Date.now()
+                    };
                     if (typeof window.BroadcastChannel !== 'undefined') {
                         var bc = new BroadcastChannel('ups_class_data_sync_channel');
-                        bc.postMessage({ type: 'DATA_SYNC', sourceTabId: tabSyncId, timestamp: Date.now() });
+                        bc.postMessage(payload);
                     }
                     localStorage.setItem('ups_class_data_sync_timestamp', Date.now().toString());
                 } catch (e) {}
             }
 
             window.broadcastClassDataSync = broadcastQuietDataSync;
+
+            function isUserActivelyEditingMain() {
+                var activeEl = document.activeElement;
+                var isTypingInMain = activeEl && activeEl.closest && activeEl.closest('main')
+                    && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
+                var hasOpenMainModal = !!document.querySelector('main [id^="modal-"]:not(.hidden)');
+                return Boolean(isTypingInMain || hasOpenMainModal);
+            }
 
             function captureHorizontalScrolls(container) {
                 var positions = [];
@@ -509,14 +539,11 @@
                 var opts = options || {};
                 if (window.__sessionRedirecting) return Promise.resolve(false);
 
-                // Jika dipicu dari tab lain saat user sedang mengetik di formulir utama, tunda agar input tidak terganggu
-                if (opts.fromExternalTab) {
-                    var activeEl = document.activeElement;
-                    var isTypingInMain = activeEl && activeEl.closest('main') && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
-                    var hasOpenMainModal = !!document.querySelector('main [id^="modal-"]:not(.hidden)');
-                    if (isTypingInMain || hasOpenMainModal) {
-                        return Promise.resolve(false);
-                    }
+                // Jika dipicu dari tab/perangkat lain saat user sedang mengetik atau membuka modal di main,
+                // tandai tertunda agar langsung tersinkron begitu selesai mengetik / menutup modal.
+                if (opts.fromExternalTab && isUserActivelyEditingMain()) {
+                    deferredSyncNeeded = true;
+                    return Promise.resolve(false);
                 }
 
                 if (syncInFlight) {
@@ -525,7 +552,10 @@
                 }
 
                 syncInFlight = true;
+                deferredSyncNeeded = false;
                 var savedScrollY = window.scrollY || window.pageYOffset || 0;
+                var workspaceEl = document.getElementById('workspace-scroll-container');
+                var savedWorkspaceScrollTop = workspaceEl ? (workspaceEl.scrollTop || 0) : 0;
                 var mainEl = document.querySelector('main');
                 var savedTableScrolls = captureHorizontalScrolls(mainEl);
 
@@ -544,6 +574,10 @@
                         window.handleSessionExpired && window.handleSessionExpired(null);
                         return null;
                     }
+                    if (res.status === 403) {
+                        window.location.href = '{{ route("dashboard") }}';
+                        return null;
+                    }
                     if (!res.ok) return null;
                     if (res.redirected && res.url && res.url.indexOf('/login') !== -1) {
                         window.handleSessionExpired && window.handleSessionExpired(res.url);
@@ -560,14 +594,29 @@
                         currentMain.innerHTML = freshMain.innerHTML;
                     }
 
-                    // Sinkronkan label semester & kelas pada topbar secara senyap
-                    ['topbar-mobile-kelas', 'topbar-semester-label'].forEach(function(id) {
+                    // Sinkronkan seluruh wilayah luar <main> secara kompak (sidebar, topbar, role badge, kartu akun)
+                    [
+                        'sidebar-kelas-label',
+                        'sidebar-nav',
+                        'sidebar-user-card',
+                        'topbar-mobile-kelas',
+                        'topbar-semester-label',
+                        'topbar-role-badge',
+                        'modal-change-password-user-card'
+                    ].forEach(function(id) {
                         var freshEl = doc.getElementById(id);
                         var curEl = document.getElementById(id);
                         if (freshEl && curEl) {
+                            curEl.className = freshEl.className;
                             curEl.innerHTML = freshEl.innerHTML;
                         }
                     });
+
+                    // Perbarui sidik jari versi sinkronisasi terbaru dari server
+                    var freshSyncMeta = doc.querySelector('meta[name="app-sync-version"]');
+                    if (freshSyncMeta && freshSyncMeta.getAttribute('content')) {
+                        updateStoredSyncVersion(freshSyncMeta.getAttribute('content'));
+                    }
 
                     // Perbarui token CSRF jika ada yang baru dari server
                     var freshMeta = doc.querySelector('meta[name="csrf-token"]');
@@ -579,12 +628,16 @@
                         window.rebindDraggableModals();
                     }
 
-                    // Pertahankan posisi gulir layar dan tabel agar halaman tetap tenang
+                    // Pertahankan posisi gulir workspace desktop, window mobile, dan tabel horizontal
+                    var curWorkspace = document.getElementById('workspace-scroll-container');
+                    if (curWorkspace) {
+                        curWorkspace.scrollTop = savedWorkspaceScrollTop;
+                    }
                     window.scrollTo(0, savedScrollY);
                     restoreHorizontalScrolls(document.querySelector('main'), savedTableScrolls);
 
                     try {
-                        window.dispatchEvent(new CustomEvent('kas:page-synced', { detail: { timestamp: Date.now() } }));
+                        window.dispatchEvent(new CustomEvent('kas:page-synced', { detail: { timestamp: Date.now(), version: window.__lastSyncedVersion } }));
                     } catch (e) {}
 
                     return true;
@@ -600,6 +653,102 @@
                     }
                 });
             };
+
+            // Jalankan sinkronisasi tertunda segera setelah pengguna selesai mengetik atau menutup modal
+            function flushDeferredSyncIfReady() {
+                if (deferredSyncNeeded && !syncInFlight && !isUserActivelyEditingMain()) {
+                    deferredSyncNeeded = false;
+                    window.syncPageQuietly({ fromExternalTab: true });
+                }
+            }
+
+            document.addEventListener('focusout', function() {
+                setTimeout(flushDeferredSyncIfReady, 150);
+            });
+            document.addEventListener('click', function() {
+                setTimeout(flushDeferredSyncIfReady, 180);
+            });
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape') {
+                    setTimeout(flushDeferredSyncIfReady, 120);
+                }
+            });
+
+            @if(auth()->check())
+            // Sinkronisasi Real-Time Lintas Perangkat, Browser & Peran via GET /sync/version (ringan, tiap 3 detik saat tab aktif)
+            var SYNC_VERSION_URL = '{{ route("sync.version") }}';
+            var SYNC_POLL_MS = 3000;
+
+            function checkSyncVersionNow() {
+                if (window.__sessionRedirecting || versionPollInFlight || syncInFlight) return;
+                if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
+
+                versionPollInFlight = true;
+                fetch(SYNC_VERSION_URL, {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    cache: 'no-store',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest'
+                    }
+                })
+                .then(function(res) {
+                    if (res.status === 401) {
+                        return res.json().catch(function() { return {}; }).then(function(errData) {
+                            window.handleSessionExpired && window.handleSessionExpired(errData && errData.redirect ? errData.redirect : null);
+                            return null;
+                        });
+                    }
+                    return res.ok ? res.json() : null;
+                })
+                .then(function(data) {
+                    if (!data || !data.version) return;
+                    if (!window.__lastSyncedVersion) {
+                        updateStoredSyncVersion(data.version);
+                        return;
+                    }
+                    if (data.version !== window.__lastSyncedVersion) {
+                        window.syncPageQuietly({ fromExternalTab: true });
+                    }
+                })
+                .catch(function() {})
+                .finally(function() {
+                    versionPollInFlight = false;
+                });
+            }
+
+            window.checkSyncVersionNow = checkSyncVersionNow;
+
+            setInterval(function() {
+                if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+                    if (deferredSyncNeeded) {
+                        flushDeferredSyncIfReady();
+                    } else {
+                        checkSyncVersionNow();
+                    }
+                }
+            }, SYNC_POLL_MS);
+
+            document.addEventListener('visibilitychange', function() {
+                if (document.visibilityState === 'visible') {
+                    checkSyncVersionNow();
+                }
+            });
+            window.addEventListener('focus', function() {
+                checkSyncVersionNow();
+            });
+            window.addEventListener('online', function() {
+                if (document.visibilityState === 'visible') {
+                    checkSyncVersionNow();
+                }
+            });
+            window.addEventListener('pageshow', function(event) {
+                if (event.persisted || (window.performance && window.performance.navigation && window.performance.navigation.type === 2)) {
+                    checkSyncVersionNow();
+                }
+            });
+            @endif
 
             function isQuietCrudForm(form) {
                 if (!form || !form.tagName || form.tagName.toUpperCase() !== 'FORM') return false;
@@ -695,7 +844,7 @@
                             if (typeof window.showToast === 'function') {
                                 window.showToast('success', data.message || 'Perubahan berhasil disimpan.', { title: 'Berhasil Disimpan' });
                             }
-                            broadcastQuietDataSync();
+                            broadcastQuietDataSync(data.sync_version || null);
                             return window.syncPageQuietly({ fromExternalTab: false });
                         }
 
@@ -743,6 +892,9 @@
                 var bcListener = new BroadcastChannel('ups_class_data_sync_channel');
                 bcListener.onmessage = function(ev) {
                     if (ev.data && ev.data.type === 'DATA_SYNC' && ev.data.sourceTabId !== tabSyncId) {
+                        if (ev.data.version && ev.data.version === window.__lastSyncedVersion) {
+                            return;
+                        }
                         window.syncPageQuietly({ fromExternalTab: true });
                     }
                 };

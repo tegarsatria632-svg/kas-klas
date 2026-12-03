@@ -8,6 +8,7 @@ use App\Services\AcademicService;
 use App\Services\ChatbotDocumentCrudService;
 use App\Services\ChatbotFileParserService;
 use App\Services\ChatbotSecurityGuardService;
+use App\Services\DataSyncService;
 use App\Services\GeminiVisionService;
 use App\Services\InputSecurityService;
 use Illuminate\Http\Request;
@@ -505,11 +506,13 @@ class ChatbotDocumentController extends Controller
                 ], (int) ($result['status'] ?? 422));
             }
 
+            $executed = !empty($result['action_executed']);
             return response()->json([
                 'success' => true,
                 'reply' => $result['reply'],
-                'action_executed' => !empty($result['action_executed']),
+                'action_executed' => $executed,
                 'created_count' => (int) ($result['created_count'] ?? 1),
+                'sync_version' => $executed ? DataSyncService::getVersionToken($user) : null,
             ]);
         } catch (\Throwable $e) {
             Log::error('Chatbot document confirm error: ' . $e->getMessage(), [

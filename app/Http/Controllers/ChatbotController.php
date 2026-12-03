@@ -9,6 +9,7 @@ use App\Models\AuditLog;
 use App\Services\AcademicService;
 use App\Services\AiFailoverPoolService;
 use App\Services\ChatbotSecurityGuardService;
+use App\Services\DataSyncService;
 use App\Services\InputSecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -142,6 +143,7 @@ class ChatbotController extends Controller
                 'reply' => $replyText,
                 'action_executed' => $isSuccess,
                 'is_confirmation' => $isConfirmation,
+                'sync_version' => $isSuccess ? DataSyncService::getVersionToken($user) : null,
             ]);
         }
 
