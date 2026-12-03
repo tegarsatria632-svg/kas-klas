@@ -375,7 +375,8 @@ class ChatbotDocumentCrudService
             return null;
         }
 
-        if (($draft['user_role'] ?? '') !== $user->role) {
+        $liveRole = app(ChatbotSecurityGuardService::class)->resolveLiveRole($user);
+        if (($draft['user_role'] ?? '') !== $liveRole) {
             return null;
         }
 
@@ -387,7 +388,8 @@ class ChatbotDocumentCrudService
      */
     public function confirmDraft(string $draftId, User $user, array $overrides = []): array
     {
-        if (!$this->isRoleAllowed($user->role) || !$this->isValidUuid($draftId)) {
+        $liveRole = app(ChatbotSecurityGuardService::class)->resolveLiveRole($user);
+        if (!$this->isRoleAllowed($liveRole) || !$this->isValidUuid($draftId)) {
             return ['success' => false, 'status' => 403, 'error' => 'Permintaan konfirmasi draft tidak valid atau tidak diizinkan.'];
         }
 
@@ -407,7 +409,7 @@ class ChatbotDocumentCrudService
             }
 
             $kind = (string) ($draft['kind'] ?? '');
-            if (!$this->isKindAllowedForRole($kind, $user->role)) {
+            if (!$this->isKindAllowedForRole($kind, $liveRole)) {
                 $this->forgetDraft($draft);
                 return ['success' => false, 'status' => 403, 'error' => 'Aksi pada draft tidak sesuai wewenang role Anda.'];
             }

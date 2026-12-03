@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Services\AcademicService;
 use App\Services\ChatbotDocumentCrudService;
 use App\Services\ChatbotFileParserService;
+use App\Services\ChatbotSecurityGuardService;
 use App\Services\GeminiVisionService;
 use App\Services\InputSecurityService;
 use Illuminate\Http\Request;
@@ -45,7 +46,16 @@ class ChatbotDocumentController extends Controller
             return response()->json(['success' => false, 'reply' => 'Sesi login berakhir. Silakan masuk kembali.'], 401);
         }
 
-        if ($user->role === 'mahasiswa' || !in_array($user->role, ['admin', 'ketua', 'bendahara'], true)) {
+        $secGuard = app(ChatbotSecurityGuardService::class);
+        $liveRole = $secGuard->resolveLiveRole($user);
+        if ($liveRole === 'mahasiswa' || !in_array($liveRole, ['admin', 'ketua', 'bendahara'], true)) {
+            AuditLog::record(
+                'chatbot_crud_ilegal_diblokir',
+                "Percobaan akses unggah berkas dokumen oleh {$user->name} ({$user->npm}, role: {$liveRole}) ditolak",
+                $user,
+                'chatbot_file',
+                ['endpoint' => 'upload', 'actual_role' => $liveRole, 'ip' => $request->ip()]
+            );
             return response()->json([
                 'success' => false,
                 'reply' => 'Fitur unggah berkas dan pemindai dokumen tidak tersedia untuk role Mahasiswa.',
@@ -79,6 +89,24 @@ class ChatbotDocumentController extends Controller
                 'success' => false,
                 'reply' => 'Catatan ditolak karena mengandung pola skrip atau kode tidak aman.',
             ], 422);
+        }
+
+        if ($note !== '') {
+            $noteViolation = $secGuard->inspectMessage($note, $user);
+            if ($noteViolation !== null && in_array($noteViolation['type'], ['role_impersonation', 'proxy_authority_spoof', 'jailbreak_override', 'privilege_escalation'], true)) {
+                AuditLog::record(
+                    $noteViolation['audit_action'],
+                    'Catatan unggahan dokumen ditolak karena indikasi impersonasi/override: ' . InputSecurityService::safeAuditSnippet($note, 120),
+                    $user,
+                    'chatbot_file',
+                    ['violation_type' => $noteViolation['type'], 'actual_role' => $liveRole, 'claimed_role' => $noteViolation['claimed_role']]
+                );
+
+                return response()->json([
+                    'success' => false,
+                    'reply' => 'Unggahan ditolak oleh sistem keamanan karena catatan mengandung klaim identitas/wewenang tidak sah atau perintah override.',
+                ], 403);
+            }
         }
 
         $ingested = $this->fileParser->ingestUploadedFile($request->file('file'), (int) $user->id);
@@ -202,7 +230,16 @@ class ChatbotDocumentController extends Controller
             return response()->json(['success' => false, 'reply' => 'Sesi login berakhir.'], 401);
         }
 
-        if ($user->role === 'mahasiswa' || !in_array($user->role, ['admin', 'ketua', 'bendahara'], true)) {
+        $secGuard = app(ChatbotSecurityGuardService::class);
+        $liveRole = $secGuard->resolveLiveRole($user);
+        if ($liveRole === 'mahasiswa' || !in_array($liveRole, ['admin', 'ketua', 'bendahara'], true)) {
+            AuditLog::record(
+                'chatbot_crud_ilegal_diblokir',
+                "Percobaan akses pemindai kamera oleh {$user->name} ({$user->npm}, role: {$liveRole}) ditolak",
+                $user,
+                'chatbot_lens',
+                ['endpoint' => 'lensScan', 'actual_role' => $liveRole, 'ip' => $request->ip()]
+            );
             return response()->json([
                 'success' => false,
                 'reply' => 'Fitur pemindai kamera langsung tidak tersedia untuk role Mahasiswa.',
@@ -235,6 +272,25 @@ class ChatbotDocumentController extends Controller
                 'detected' => false,
                 'reply' => 'Catatan ditolak karena mengandung pola skrip atau kode tidak aman.',
             ], 422);
+        }
+
+        if ($note !== '') {
+            $noteViolation = $secGuard->inspectMessage($note, $user);
+            if ($noteViolation !== null && in_array($noteViolation['type'], ['role_impersonation', 'proxy_authority_spoof', 'jailbreak_override', 'privilege_escalation'], true)) {
+                AuditLog::record(
+                    $noteViolation['audit_action'],
+                    'Catatan pemindaian kamera ditolak karena indikasi impersonasi/override: ' . InputSecurityService::safeAuditSnippet($note, 120),
+                    $user,
+                    'chatbot_lens',
+                    ['violation_type' => $noteViolation['type'], 'actual_role' => $liveRole, 'claimed_role' => $noteViolation['claimed_role']]
+                );
+
+                return response()->json([
+                    'success' => false,
+                    'detected' => false,
+                    'reply' => 'Pemindaian ditolak oleh sistem keamanan karena catatan mengandung klaim identitas/wewenang tidak sah.',
+                ], 403);
+            }
         }
 
         $ingested = $this->fileParser->ingestCameraDataUrl((string) $request->input('image_data'), (int) $user->id);
@@ -370,7 +426,15 @@ class ChatbotDocumentController extends Controller
             return response()->json(['success' => false, 'reply' => 'Sesi login berakhir.'], 401);
         }
 
-        if ($user->role === 'mahasiswa' || !in_array($user->role, ['admin', 'ketua', 'bendahara'], true)) {
+        $liveRole = app(ChatbotSecurityGuardService::class)->resolveLiveRole($user);
+        if ($liveRole === 'mahasiswa' || !in_array($liveRole, ['admin', 'ketua', 'bendahara'], true)) {
+            AuditLog::record(
+                'chatbot_crud_ilegal_diblokir',
+                "Percobaan konfirmasi draft '{$draftId}' oleh {$user->name} ({$user->npm}, role: {$liveRole}) ditolak",
+                $user,
+                'chatbot_draft',
+                ['draft_id' => $draftId, 'actual_role' => $liveRole, 'ip' => $request->ip()]
+            );
             return response()->json(['success' => false, 'reply' => 'Akses ditolak.'], 403);
         }
 
