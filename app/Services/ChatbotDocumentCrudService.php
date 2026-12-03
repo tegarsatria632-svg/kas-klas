@@ -15,14 +15,20 @@ use Illuminate\Support\Str;
 class ChatbotDocumentCrudService
 {
     public const DRAFT_TTL_SECONDS = 900; // 15 menit
-    public const MAX_BATCH_ITEMS = 50;
+    public const MAX_BATCH_ITEMS = 150;
 
     /** @var ChatbotFileParserService */
     private $fileParser;
 
-    public function __construct(ChatbotFileParserService $fileParser)
-    {
+    /** @var SpreadsheetLedgerAnalyzerService */
+    private $ledgerAnalyzer;
+
+    public function __construct(
+        ChatbotFileParserService $fileParser,
+        ?SpreadsheetLedgerAnalyzerService $ledgerAnalyzer = null
+    ) {
         $this->fileParser = $fileParser;
+        $this->ledgerAnalyzer = $ledgerAnalyzer ?: new SpreadsheetLedgerAnalyzerService();
     }
 
     /**
@@ -162,35 +168,12 @@ class ChatbotDocumentCrudService
 
         $headers = $ingestedFile['headers'] ?? [];
         $rawRows = $ingestedFile['rows'] ?? [];
+        $rawGrid = !empty($ingestedFile['raw_grid']) && is_array($ingestedFile['raw_grid'])
+            ? $ingestedFile['raw_grid']
+            : array_merge([$headers], $rawRows);
         $activeSemester = AcademicService::getActiveSemester();
         $duesRate = AcademicService::getDuesRatePerWeek();
         $currentBalance = $this->getSemesterBalance($activeSemester);
-
-        $map = $this->detectSpreadsheetColumnsDeterministic($headers, $user->role);
-        $aiModel = 'deterministic-php';
-
-        if ($map['needs_ai']) {
-            $aiMap = $gemini->inferSpreadsheetColumnMap($headers, array_slice($rawRows, 0, 3), $user->role);
-            if (is_array($aiMap)) {
-                if (!empty($aiMap['prompt_injection_detected'])) {
-                    AuditLog::record(
-                        'chatbot_prompt_injection_blocked',
-                        'Spreadsheet diblokir karena terdeteksi indikasi prompt injection saat pemetaan kolom.',
-                        $user,
-                        'chatbot_file',
-                        ['original_name' => $ingestedFile['original_name'] ?? 'spreadsheet', 'file_hash' => $ingestedFile['file_hash'] ?? null]
-                    );
-
-                    return [
-                        'success' => false,
-                        'error' => 'Berkas ditolak oleh sistem keamanan karena mengandung pola instruksi tidak sah (indikasi prompt injection).',
-                    ];
-                }
-
-                $map = $this->mergeAiColumnMap($map, $aiMap, $user->role);
-                $aiModel = 'column-mapper';
-            }
-        }
 
         $warnings = [];
         if (!empty($ingestedFile['truncated'])) {
@@ -205,29 +188,101 @@ class ChatbotDocumentCrudService
                 . '. Periksa pratinjau baris agar tidak terjadi duplikasi.';
         }
 
+        // First try structured multi-table / date-column pivot analyzer for real-world class spreadsheets.
+        $ledgerAnalysis = $this->ledgerAnalyzer->analyze($rawGrid, $duesRate);
+        $aiModel = 'deterministic-php';
         $payload = null;
+        $docType = 'unknown';
+        $summaryText = 'Berhasil membaca ' . count($rawRows) . ' baris dari ' . ($ingestedFile['original_name'] ?? 'spreadsheet') . '.';
+
         if ($user->role === 'bendahara') {
-            if ($map['kind'] === 'daftar_iuran') {
-                $structuredRows = $this->mapSpreadsheetToDuesRows($rawRows, $map['columns']);
-                $payload = $this->prepareBatchDuesPayload($structuredRows, [], $activeSemester, $duesRate);
-            } elseif ($map['kind'] === 'daftar_transaksi') {
-                $structuredRows = $this->mapSpreadsheetToTransactionRows($rawRows, $map['columns']);
-                $payload = $this->prepareBatchTransactionPayload($structuredRows, $activeSemester, $currentBalance);
+            if ($ledgerAnalysis['has_pivot_dues'] && $ledgerAnalysis['has_transactions']) {
+                $payload = $this->prepareCombinedKasPayload($ledgerAnalysis, $activeSemester, $duesRate, $currentBalance);
+                $docType = 'buku_kas_gabungan';
+                $duesBlock = $ledgerAnalysis['dues_block'];
+                $studentCount = count($duesBlock['students']);
+                $dateColCount = count($duesBlock['date_columns']);
+                $txCount = count($ledgerAnalysis['transactions']);
+                $summaryText = "Berhasil membaca Buku Kas gabungan dari " . ($ingestedFile['original_name'] ?? 'spreadsheet')
+                    . ": {$studentCount} mahasiswa ({$dateColCount} kolom tanggal iuran, total matriks Rp "
+                    . number_format((int) ($duesBlock['matrix_total_amount'] ?? 0), 0, ',', '.')
+                    . ") dan {$txCount} baris mutasi kas.";
+            } elseif ($ledgerAnalysis['has_pivot_dues']) {
+                $payload = $this->preparePivotDuesPayload($ledgerAnalysis['dues_block'], $activeSemester, $duesRate);
+                $docType = 'daftar_iuran';
+                $duesBlock = $ledgerAnalysis['dues_block'];
+                $summaryText = 'Berhasil membaca matriks iuran ' . count($duesBlock['students'])
+                    . ' mahasiswa (' . count($duesBlock['date_columns']) . ' kolom tanggal, total Rp '
+                    . number_format((int) ($duesBlock['matrix_total_amount'] ?? 0), 0, ',', '.')
+                    . ') dari ' . ($ingestedFile['original_name'] ?? 'spreadsheet') . '.';
+            } elseif ($ledgerAnalysis['has_transactions']) {
+                $payload = $this->prepareBatchTransactionPayload($ledgerAnalysis['transactions'], $activeSemester, $currentBalance);
+                $docType = 'daftar_transaksi';
+                $summaryText = 'Berhasil membaca ' . count($ledgerAnalysis['transactions'])
+                    . ' baris mutasi kas dari ' . ($ingestedFile['original_name'] ?? 'spreadsheet') . '.';
+            }
+
+            if ($payload !== null && !empty($ledgerAnalysis['notes'])) {
+                $warnings = array_merge($warnings, $ledgerAnalysis['notes']);
+            }
+        }
+
+        if ($payload === null) {
+            $map = $this->detectSpreadsheetColumnsDeterministic($headers, $user->role);
+
+            if ($map['needs_ai']) {
+                $aiMap = $gemini->inferSpreadsheetColumnMap($headers, array_slice($rawRows, 0, 3), $user->role);
+                if (is_array($aiMap)) {
+                    if (!empty($aiMap['prompt_injection_detected'])) {
+                        AuditLog::record(
+                            'chatbot_prompt_injection_blocked',
+                            'Spreadsheet diblokir karena terdeteksi indikasi prompt injection saat pemetaan kolom.',
+                            $user,
+                            'chatbot_file',
+                            ['original_name' => $ingestedFile['original_name'] ?? 'spreadsheet', 'file_hash' => $ingestedFile['file_hash'] ?? null]
+                        );
+
+                        return [
+                            'success' => false,
+                            'error' => 'Berkas ditolak oleh sistem keamanan karena mengandung pola instruksi tidak sah (indikasi prompt injection).',
+                        ];
+                    }
+
+                    $map = $this->mergeAiColumnMap($map, $aiMap, $user->role);
+                    $aiModel = 'column-mapper';
+                }
+            }
+
+            $docType = $map['kind'];
+            if ($user->role === 'bendahara') {
+                if ($map['kind'] === 'daftar_iuran') {
+                    $structuredRows = $this->mapSpreadsheetToDuesRows($rawRows, $map['columns']);
+                    $payload = $this->prepareBatchDuesPayload($structuredRows, [], $activeSemester, $duesRate);
+                } elseif ($map['kind'] === 'daftar_transaksi') {
+                    $structuredRows = $this->mapSpreadsheetToTransactionRows($rawRows, $map['columns']);
+                    $payload = $this->prepareBatchTransactionPayload($structuredRows, $activeSemester, $currentBalance);
+                } else {
+                    return [
+                        'success' => false,
+                        'error' => 'Kolom spreadsheet tidak dikenali sebagai daftar iuran (Nama/NPM + kolom tanggal/minggu/nominal) atau daftar transaksi kas (Tanggal, Keterangan, Masuk/Keluar atau Jenis/Nominal).',
+                    ];
+                }
             } else {
-                return [
-                    'success' => false,
-                    'error' => 'Kolom spreadsheet tidak dikenali sebagai daftar iuran (Nama/NPM, Minggu/Nominal) atau daftar transaksi kas (Jenis, Nominal, Tanggal, Keterangan).',
-                ];
+                if ($map['kind'] !== 'daftar_mahasiswa') {
+                    if ($ledgerAnalysis['has_pivot_dues'] || $ledgerAnalysis['has_transactions']) {
+                        return [
+                            'success' => false,
+                            'error' => 'Berkas ini terdeteksi sebagai Buku Kas / Matriks Iuran (memuat kolom Nama dan data kas tanpa kolom NPM). Silakan unggah melalui akun Bendahara untuk mencatat kas/iuran, atau tambahkan kolom NPM jika ingin mendaftarkan akun mahasiswa.',
+                        ];
+                    }
+                    return [
+                        'success' => false,
+                        'error' => 'Kolom spreadsheet untuk Admin/Ketua harus memuat minimal kolom Nama dan NPM mahasiswa.',
+                    ];
+                }
+                $structuredRows = $this->mapSpreadsheetToUserRows($rawRows, $map['columns'], $activeSemester);
+                $payload = $this->prepareBatchUsersPayload($structuredRows, $activeSemester);
             }
-        } else {
-            if ($map['kind'] !== 'daftar_mahasiswa') {
-                return [
-                    'success' => false,
-                    'error' => 'Kolom spreadsheet untuk Admin/Ketua harus memuat minimal kolom Nama dan NPM mahasiswa.',
-                ];
-            }
-            $structuredRows = $this->mapSpreadsheetToUserRows($rawRows, $map['columns'], $activeSemester);
-            $payload = $this->prepareBatchUsersPayload($structuredRows, $activeSemester);
         }
 
         if (!empty($payload['warnings'])) {
@@ -243,9 +298,9 @@ class ChatbotDocumentCrudService
             'ai_model' => $aiModel,
             'kind' => $payload['kind'],
             'title' => $payload['title'] . ' (' . strtoupper((string) ($ingestedFile['format'] ?? 'CSV')) . ')',
-            'document_type' => $map['kind'],
+            'document_type' => $docType,
             'confidence' => 'high',
-            'summary' => 'Berhasil membaca ' . count($rawRows) . ' baris dari ' . ($ingestedFile['original_name'] ?? 'spreadsheet') . '.',
+            'summary' => $summaryText,
             'original_name' => $ingestedFile['original_name'] ?? 'spreadsheet',
             'temp_path' => null,
             'is_image' => false,
@@ -259,8 +314,10 @@ class ChatbotDocumentCrudService
             'current_balance' => $currentBalance,
             'data' => $payload['data'],
             'rows' => $payload['rows'] ?? [],
+            'dues_rows' => $payload['dues_rows'] ?? [],
+            'tx_rows' => $payload['tx_rows'] ?? [],
             'stats' => $payload['stats'] ?? null,
-            'students_options' => [],
+            'students_options' => $payload['students_options'] ?? [],
             'created_at' => time(),
             'expires_at' => time() + self::DRAFT_TTL_SECONDS,
         ];
@@ -340,6 +397,9 @@ class ChatbotDocumentCrudService
                     break;
                 case 'batch_transactions':
                     $result = $this->executeBatchTransactionsDraft($draft, $user, $overrides);
+                    break;
+                case 'batch_combined_kas':
+                    $result = $this->executeBatchCombinedKasDraft($draft, $user, $overrides);
                     break;
                 case 'batch_users':
                     $result = $this->executeBatchUsersDraft($draft, $user, $overrides);
@@ -646,33 +706,9 @@ class ChatbotDocumentCrudService
         $rate = AcademicService::getDuesRatePerWeek();
         $rows = is_array($draft['rows'] ?? null) ? $draft['rows'] : [];
         $selectedIndices = $this->resolveSelectedRowIndices($rows, $overrides);
+        $studentOverrides = is_array($overrides['student_overrides'] ?? null) ? $overrides['student_overrides'] : [];
 
-        $plans = [];
-        foreach ($selectedIndices as $idx) {
-            $row = $rows[$idx] ?? null;
-            if (!$row || ($row['status'] ?? '') !== 'ready') {
-                continue;
-            }
-            $student = User::find((int) ($row['student_id'] ?? 0));
-            if (!$student) {
-                continue;
-            }
-            $month = (int) ($row['month'] ?? now()->month);
-            $year = (int) ($row['year'] ?? now()->year);
-            $alreadyPaid = $this->getPaidWeeksForStudent($student->id, $activeSemester, $month, $year);
-            $weeksToPay = array_values(array_diff($this->normalizeWeeksInput($row['weeks'] ?? []), $alreadyPaid));
-            sort($weeksToPay);
-            if (empty($weeksToPay)) {
-                continue;
-            }
-            $plans[] = [
-                'student' => $student,
-                'weeks' => $weeksToPay,
-                'month' => $month,
-                'year' => $year,
-                'amount' => count($weeksToPay) * $rate,
-            ];
-        }
+        $plans = $this->buildDuesExecutionPlans($rows, $selectedIndices, $studentOverrides, $activeSemester, $rate);
 
         if (empty($plans)) {
             return ['success' => false, 'status' => 422, 'error' => 'Tidak ada baris iuran valid yang dipilih atau semua minggu sudah lunas.'];
@@ -693,12 +729,15 @@ class ChatbotDocumentCrudService
                     return 'Mg ' . $w;
                 }, $plan['weeks']));
                 $desc = substr("{$prefix}Iuran Kas: {$st->name} ({$weeksLabel} Bln {$plan['month']}/{$plan['year']} - {$activeSemester})", 0, 255);
+                $txDate = !empty($plan['date']) && $this->isDateWithinAllowedRange($plan['date'])
+                    ? $plan['date']
+                    : Carbon::today()->format('Y-m-d');
 
                 $tx = KasTransaction::create([
                     'user_id' => $st->id,
                     'type' => 'pemasukan',
                     'amount' => $plan['amount'],
-                    'date' => Carbon::today()->format('Y-m-d'),
+                    'date' => $txDate,
                     'description' => $desc,
                     'semester' => $activeSemester,
                     'tahun_ajaran' => AcademicService::getTahunAjaran($activeSemester),
@@ -727,24 +766,30 @@ class ChatbotDocumentCrudService
                     'name' => $st->name,
                     'npm' => $st->npm,
                     'weeks' => $plan['weeks'],
+                    'month' => $plan['month'],
+                    'year' => $plan['year'],
                     'amount' => $plan['amount'],
                 ];
             }
         });
 
         $totalAmount = 0;
+        $uniqueStudents = [];
         $lines = [];
         foreach ($recorded as $rec) {
             $totalAmount += $rec['amount'];
-            $lines[] = "- **#{$rec['tx_id']}** {$rec['name']} ({$rec['npm']}): Minggu " . implode(', ', $rec['weeks']) . ' (Rp ' . number_format($rec['amount'], 0, ',', '.') . ')';
+            $uniqueStudents[$rec['student_id']] = true;
+            $lines[] = "- **#{$rec['tx_id']}** {$rec['name']} ({$rec['npm']}): Bln {$rec['month']}/{$rec['year']} Minggu "
+                . implode(', ', $rec['weeks']) . ' (Rp ' . number_format($rec['amount'], 0, ',', '.') . ')';
         }
 
         AuditLog::record(
             'bayar_iuran',
-            'Impor massal iuran ' . count($recorded) . ' mahasiswa total Rp ' . number_format($totalAmount, 0, ',', '.') . ' dari ' . $draft['original_name'],
+            'Impor massal iuran ' . count($uniqueStudents) . ' mahasiswa (' . count($recorded) . ' entri periode) total Rp ' . number_format($totalAmount, 0, ',', '.') . ' dari ' . $draft['original_name'],
             $user,
             $draft['source'],
             [
+                'student_count' => count($uniqueStudents),
                 'count' => count($recorded),
                 'total_amount' => $totalAmount,
                 'transaction_ids' => array_column($recorded, 'tx_id'),
@@ -758,7 +803,7 @@ class ChatbotDocumentCrudService
         $newSaldo = $this->getSemesterBalance($activeSemester);
         $previewLines = array_slice($lines, 0, 12);
         if (count($lines) > 12) {
-            $previewLines[] = '- ...dan ' . (count($lines) - 12) . ' mahasiswa lainnya.';
+            $previewLines[] = '- ...dan ' . (count($lines) - 12) . ' entri periode lainnya.';
         }
 
         return [
@@ -766,11 +811,325 @@ class ChatbotDocumentCrudService
             'action_executed' => true,
             'promoted_image' => (bool) $promotedPath,
             'created_count' => count($recorded),
-            'reply' => 'Impor iuran berhasil untuk **' . count($recorded) . " mahasiswa** oleh Bendahara ({$user->name}).\n"
+            'reply' => 'Impor iuran berhasil untuk **' . count($uniqueStudents) . ' mahasiswa** (' . count($recorded) . " catatan periode) oleh Bendahara ({$user->name}).\n"
                 . implode("\n", $previewLines) . "\n"
                 . '- Total Pemasukan: **Rp ' . number_format($totalAmount, 0, ',', '.') . "**\n"
                 . '- Saldo Kas Aktif (' . $activeSemester . '): **Rp ' . number_format($newSaldo, 0, ',', '.') . '**',
         ];
+    }
+
+    private function executeBatchCombinedKasDraft(array $draft, User $user, array $overrides): array
+    {
+        $activeSemester = AcademicService::getActiveSemester();
+        $rate = AcademicService::getDuesRatePerWeek();
+        $duesRows = is_array($draft['dues_rows'] ?? null) ? $draft['dues_rows'] : [];
+        $txRows = is_array($draft['tx_rows'] ?? null) ? $draft['tx_rows'] : [];
+        $studentOverrides = is_array($overrides['student_overrides'] ?? null) ? $overrides['student_overrides'] : [];
+
+        $selectedDuesIndices = isset($overrides['selected_dues_indices']) && is_array($overrides['selected_dues_indices'])
+            ? $this->resolveSelectedRowIndices($duesRows, ['selected_indices' => $overrides['selected_dues_indices']])
+            : array_keys(array_filter($duesRows, function ($r) {
+                return ($r['status'] ?? '') === 'ready';
+            }));
+
+        $selectedTxIndices = isset($overrides['selected_tx_indices']) && is_array($overrides['selected_tx_indices'])
+            ? $this->resolveSelectedRowIndices($txRows, ['selected_indices' => $overrides['selected_tx_indices']])
+            : array_keys(array_filter($txRows, function ($r) {
+                return ($r['status'] ?? '') === 'ready' && !empty($r['default_checked']);
+            }));
+
+        $duesPlans = $this->buildDuesExecutionPlans($duesRows, $selectedDuesIndices, $studentOverrides, $activeSemester, $rate);
+
+        $inflowTxs = [];
+        $outflowTxs = [];
+        $prefix = $draft['source'] === 'chatbot_lens' ? '[Via Pemindai Kamera] ' : '[Via Unggah Dokumen] ';
+
+        foreach ($selectedTxIndices as $idx) {
+            $row = $txRows[$idx] ?? null;
+            if (!$row || ($row['status'] ?? '') !== 'ready') {
+                continue;
+            }
+            $type = ($row['type'] ?? '') === 'pemasukan' ? 'pemasukan' : 'pengeluaran';
+            $amount = (float) ($row['amount'] ?? 0);
+            $date = (string) ($row['date'] ?? date('Y-m-d'));
+            if ($amount < 500 || !$this->isDateWithinAllowedRange($date)) {
+                continue;
+            }
+            $item = [
+                'type' => $type,
+                'amount' => $amount,
+                'date' => $date,
+                'description' => substr($prefix . trim((string) ($row['description'] ?? 'Transaksi kas')), 0, 255),
+                'raw_desc' => (string) ($row['description'] ?? ''),
+            ];
+            if ($type === 'pemasukan') {
+                $inflowTxs[] = $item;
+            } else {
+                $outflowTxs[] = $item;
+            }
+        }
+
+        if (empty($duesPlans) && empty($inflowTxs) && empty($outflowTxs)) {
+            return [
+                'success' => false,
+                'status' => 422,
+                'error' => 'Tidak ada baris iuran atau transaksi kas valid yang dipilih untuk disimpan.',
+            ];
+        }
+
+        // Simulate ending balance applying dues + pemasukan inflows before pengeluaran outflows.
+        $simulatedBalance = $this->getSemesterBalance($activeSemester);
+        foreach ($duesPlans as $p) {
+            $simulatedBalance += $p['amount'];
+        }
+        foreach ($inflowTxs as $inItem) {
+            $simulatedBalance += $inItem['amount'];
+        }
+        foreach ($outflowTxs as $outItem) {
+            if ($outItem['amount'] > $simulatedBalance) {
+                return [
+                    'success' => false,
+                    'status' => 422,
+                    'error' => "Pengeluaran '{$outItem['raw_desc']}' (Rp " . number_format($outItem['amount'], 0, ',', '.')
+                        . ') menyebabkan saldo kas defisit (sisa tersedia Rp ' . number_format($simulatedBalance, 0, ',', '.')
+                        . '). Pastikan baris iuran/pemasukan ikut dicentang atau batalkan pengeluaran tersebut.',
+                ];
+            }
+            $simulatedBalance -= $outItem['amount'];
+        }
+
+        $duesRecorded = [];
+        $txCreatedIds = [];
+        $totalDuesAmount = 0;
+        $totalInTxAmount = 0;
+        $totalOutTxAmount = 0;
+
+        DB::transaction(function () use (
+            &$duesRecorded,
+            &$txCreatedIds,
+            &$totalDuesAmount,
+            &$totalInTxAmount,
+            &$totalOutTxAmount,
+            $duesPlans,
+            $inflowTxs,
+            $outflowTxs,
+            $user,
+            $activeSemester,
+            $prefix
+        ) {
+            // 1. Record dues payments first so balance reflects all student contributions.
+            foreach ($duesPlans as $plan) {
+                $st = $plan['student'];
+                $weeksLabel = implode(', ', array_map(function ($w) {
+                    return 'Mg ' . $w;
+                }, $plan['weeks']));
+                $desc = substr("{$prefix}Iuran Kas: {$st->name} ({$weeksLabel} Bln {$plan['month']}/{$plan['year']} - {$activeSemester})", 0, 255);
+                $txDate = !empty($plan['date']) && $this->isDateWithinAllowedRange($plan['date'])
+                    ? $plan['date']
+                    : Carbon::today()->format('Y-m-d');
+
+                $tx = KasTransaction::create([
+                    'user_id' => $st->id,
+                    'type' => 'pemasukan',
+                    'amount' => $plan['amount'],
+                    'date' => $txDate,
+                    'description' => $desc,
+                    'semester' => $activeSemester,
+                    'tahun_ajaran' => AcademicService::getTahunAjaran($activeSemester),
+                ]);
+
+                foreach ($plan['weeks'] as $wk) {
+                    DuesPayment::updateOrCreate(
+                        [
+                            'user_id' => $st->id,
+                            'week_number' => $wk,
+                            'month' => $plan['month'],
+                            'year' => $plan['year'],
+                            'semester' => $activeSemester,
+                        ],
+                        [
+                            'kas_transaction_id' => $tx->id,
+                            'status' => 'lunas',
+                        ]
+                    );
+                }
+
+                $totalDuesAmount += $plan['amount'];
+                $duesRecorded[] = [
+                    'tx_id' => $tx->id,
+                    'student_id' => $st->id,
+                    'name' => $st->name,
+                    'weeks_count' => count($plan['weeks']),
+                    'amount' => $plan['amount'],
+                ];
+            }
+
+            // 2. Record non-dues pemasukan then pengeluaran.
+            foreach (array_merge($inflowTxs, $outflowTxs) as $item) {
+                $tx = KasTransaction::create([
+                    'user_id' => $user->id,
+                    'type' => $item['type'],
+                    'amount' => $item['amount'],
+                    'date' => $item['date'],
+                    'description' => $item['description'],
+                    'semester' => $activeSemester,
+                    'tahun_ajaran' => AcademicService::getTahunAjaran($activeSemester),
+                ]);
+                $txCreatedIds[] = $tx->id;
+                if ($item['type'] === 'pemasukan') {
+                    $totalInTxAmount += $item['amount'];
+                } else {
+                    $totalOutTxAmount += $item['amount'];
+                }
+            }
+        });
+
+        $uniqueStudents = [];
+        foreach ($duesRecorded as $rec) {
+            $uniqueStudents[$rec['student_id']] = true;
+        }
+
+        if (!empty($duesRecorded)) {
+            AuditLog::record(
+                'bayar_iuran',
+                'Impor massal iuran ' . count($uniqueStudents) . ' mahasiswa (' . count($duesRecorded) . ' catatan periode) total Rp '
+                    . number_format($totalDuesAmount, 0, ',', '.') . ' dari ' . $draft['original_name'],
+                $user,
+                $draft['source'],
+                [
+                    'student_count' => count($uniqueStudents),
+                    'count' => count($duesRecorded),
+                    'total_amount' => $totalDuesAmount,
+                    'file_hash' => $draft['file_hash'],
+                    'original_name' => $draft['original_name'],
+                ]
+            );
+        }
+
+        if (!empty($txCreatedIds)) {
+            AuditLog::record(
+                'catat_transaksi',
+                'Impor ' . count($txCreatedIds) . ' transaksi mutasi kas (masuk Rp ' . number_format($totalInTxAmount, 0, ',', '.')
+                    . ', keluar Rp ' . number_format($totalOutTxAmount, 0, ',', '.') . ') dari ' . $draft['original_name'],
+                $user,
+                $draft['source'],
+                [
+                    'count' => count($txCreatedIds),
+                    'transaction_ids' => $txCreatedIds,
+                    'total_in' => $totalInTxAmount,
+                    'total_out' => $totalOutTxAmount,
+                    'file_hash' => $draft['file_hash'],
+                    'original_name' => $draft['original_name'],
+                ]
+            );
+        }
+
+        $newSaldo = $this->getSemesterBalance($activeSemester);
+        $summaryLines = [];
+        if (!empty($duesRecorded)) {
+            $summaryLines[] = '- Iuran Mahasiswa: **' . count($uniqueStudents) . ' mahasiswa** (' . count($duesRecorded)
+                . ' catatan periode, total **Rp ' . number_format($totalDuesAmount, 0, ',', '.') . '**)';
+        }
+        if ($totalInTxAmount > 0) {
+            $summaryLines[] = '- Pemasukan Lainnya: **' . count($inflowTxs) . ' transaksi** (**Rp ' . number_format($totalInTxAmount, 0, ',', '.') . '**)';
+        }
+        if ($totalOutTxAmount > 0) {
+            $summaryLines[] = '- Pengeluaran Kas: **' . count($outflowTxs) . ' transaksi** (**Rp ' . number_format($totalOutTxAmount, 0, ',', '.') . '**)';
+        }
+        $summaryLines[] = '- Saldo Kas Aktif (' . $activeSemester . '): **Rp ' . number_format($newSaldo, 0, ',', '.') . '**';
+
+        return [
+            'success' => true,
+            'action_executed' => true,
+            'promoted_image' => false,
+            'created_count' => count($duesRecorded) + count($txCreatedIds),
+            'reply' => "Impor Buku Kas dari **{$draft['original_name']}** berhasil disimpan oleh Bendahara ({$user->name}).\n"
+                . implode("\n", $summaryLines),
+        ];
+    }
+
+    /**
+     * Expand selected single-period or multi-period dues rows into atomic per-student-month execution plans.
+     */
+    private function buildDuesExecutionPlans(
+        array $rows,
+        array $selectedIndices,
+        array $studentOverrides,
+        string $activeSemester,
+        int $rate
+    ): array {
+        $plans = [];
+        foreach ($selectedIndices as $idx) {
+            $row = $rows[$idx] ?? null;
+            if (!$row) {
+                continue;
+            }
+
+            $overrideSid = isset($studentOverrides[$idx]) ? (int) $studentOverrides[$idx] : 0;
+            $studentId = $overrideSid > 0 ? $overrideSid : (int) ($row['student_id'] ?? 0);
+            if ($studentId <= 0) {
+                continue;
+            }
+
+            // Allow error rows only when Bendahara explicitly mapped a student via dropdown.
+            $status = (string) ($row['status'] ?? '');
+            if ($status !== 'ready' && !($status === 'error' && $overrideSid > 0)) {
+                continue;
+            }
+
+            $student = User::find($studentId);
+            if (!$student) {
+                continue;
+            }
+
+            // Multi-period pivot row format.
+            if (!empty($row['periods']) && is_array($row['periods'])) {
+                foreach ($row['periods'] as $period) {
+                    $month = (int) ($period['month'] ?? now()->month);
+                    $year = (int) ($period['year'] ?? now()->year);
+                    $rawWeeks = $this->normalizeWeeksInput($period['weeks'] ?? []);
+                    if (empty($rawWeeks)) {
+                        continue;
+                    }
+                    $alreadyPaid = $this->getPaidWeeksForStudent($student->id, $activeSemester, $month, $year);
+                    $weeksToPay = array_values(array_diff($rawWeeks, $alreadyPaid));
+                    sort($weeksToPay);
+                    if (empty($weeksToPay)) {
+                        continue;
+                    }
+                    $periodDate = !empty($period['date']) ? (string) $period['date'] : null;
+                    $plans[] = [
+                        'student' => $student,
+                        'weeks' => $weeksToPay,
+                        'month' => $month,
+                        'year' => $year,
+                        'date' => $periodDate,
+                        'amount' => count($weeksToPay) * $rate,
+                    ];
+                }
+                continue;
+            }
+
+            // Legacy single-period row format.
+            $month = (int) ($row['month'] ?? now()->month);
+            $year = (int) ($row['year'] ?? now()->year);
+            $alreadyPaid = $this->getPaidWeeksForStudent($student->id, $activeSemester, $month, $year);
+            $weeksToPay = array_values(array_diff($this->normalizeWeeksInput($row['weeks'] ?? []), $alreadyPaid));
+            sort($weeksToPay);
+            if (empty($weeksToPay)) {
+                continue;
+            }
+            $plans[] = [
+                'student' => $student,
+                'weeks' => $weeksToPay,
+                'month' => $month,
+                'year' => $year,
+                'date' => null,
+                'amount' => count($weeksToPay) * $rate,
+            ];
+        }
+
+        return $plans;
     }
 
     private function executeBatchTransactionsDraft(array $draft, User $user, array $overrides): array
@@ -1306,6 +1665,361 @@ class ChatbotDocumentCrudService
         ];
     }
 
+    /**
+     * Prepare a multi-period batch dues payload from a date-column pivot matrix (1 row per student).
+     */
+    private function preparePivotDuesPayload(array $duesBlock, string $activeSemester, int $duesRate): array
+    {
+        $allUsers = User::orderBy('name')->get();
+        $studentsOptions = $allUsers->map(function ($u) {
+            return [
+                'id' => $u->id,
+                'name' => $u->name,
+                'npm' => $u->npm,
+            ];
+        })->values()->toArray();
+
+        $shortMonths = [
+            1 => 'Jan', 2 => 'Feb', 3 => 'Mar', 4 => 'Apr',
+            5 => 'Mei', 6 => 'Jun', 7 => 'Jul', 8 => 'Agu',
+            9 => 'Sep', 10 => 'Okt', 11 => 'Nov', 12 => 'Des',
+        ];
+
+        $validatedRows = [];
+        $readyCount = 0;
+        $skipCount = 0;
+        $errorCount = 0;
+        $totalAmount = 0;
+        $unmatchedCount = 0;
+
+        foreach (array_slice($duesBlock['students'] ?? [], 0, self::MAX_BATCH_ITEMS) as $idx => $entry) {
+            $rawName = trim((string) ($entry['name'] ?? ''));
+            $rawNpm = trim((string) ($entry['npm'] ?? ''));
+            $payments = is_array($entry['payments'] ?? null) ? $entry['payments'] : [];
+
+            $student = null;
+            if ($rawNpm !== '') {
+                $student = $allUsers->first(function ($u) use ($rawNpm) {
+                    return strcasecmp((string) $u->npm, $rawNpm) === 0;
+                });
+            }
+            if (!$student && $rawName !== '') {
+                $student = $this->findStudentByQuery($rawName, $allUsers);
+            }
+
+            // Group column payments by (year, month).
+            $groupedPeriods = [];
+            foreach ($payments as $p) {
+                $mo = (int) ($p['month'] ?? 0);
+                $yr = (int) ($p['year'] ?? 0);
+                $wk = (int) ($p['week'] ?? 0);
+                if ($mo < 1 || $mo > 12 || $yr < AcademicService::TAHUN_AWAL || $yr > AcademicService::TAHUN_AKHIR || $wk < 1 || $wk > 4) {
+                    continue;
+                }
+                $key = sprintf('%04d-%02d', $yr, $mo);
+                if (!isset($groupedPeriods[$key])) {
+                    $groupedPeriods[$key] = [
+                        'month' => $mo,
+                        'year' => $yr,
+                        'weeks' => [],
+                        'date' => (string) ($p['date'] ?? ''),
+                    ];
+                }
+                if (!in_array($wk, $groupedPeriods[$key]['weeks'], true)) {
+                    $groupedPeriods[$key]['weeks'][] = $wk;
+                }
+            }
+            ksort($groupedPeriods);
+
+            $periodList = [];
+            $summaryParts = [];
+            $totalNewWeeks = 0;
+            $totalRawWeeks = 0;
+
+            foreach ($groupedPeriods as $gp) {
+                sort($gp['weeks']);
+                $totalRawWeeks += count($gp['weeks']);
+                $alreadyPaid = $student
+                    ? $this->getPaidWeeksForStudent($student->id, $activeSemester, $gp['month'], $gp['year'])
+                    : [];
+                $newWeeks = array_values(array_diff($gp['weeks'], $alreadyPaid));
+                sort($newWeeks);
+                $totalNewWeeks += count($newWeeks);
+
+                $mLabel = ($shortMonths[$gp['month']] ?? ('Bln ' . $gp['month'])) . ' ' . substr((string) $gp['year'], 2);
+                $weeksDisplay = !empty($newWeeks) ? $newWeeks : $gp['weeks'];
+                $summaryParts[] = $mLabel . ' (Mg ' . implode(',', $weeksDisplay) . ')';
+
+                $periodList[] = [
+                    'month' => $gp['month'],
+                    'year' => $gp['year'],
+                    'weeks' => $gp['weeks'],
+                    'new_weeks' => $newWeeks,
+                    'date' => $gp['date'],
+                ];
+            }
+
+            $periodSummary = implode(', ', $summaryParts);
+            if ($periodSummary === '') {
+                $periodSummary = 'Tidak ada kolom terisi';
+            }
+
+            if ($totalRawWeeks === 0) {
+                $skipCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'skip',
+                    'reason' => 'Belum ada pembayaran iuran terisi pada baris ini',
+                    'student_id' => $student ? $student->id : null,
+                    'name' => $student ? $student->name : $rawName,
+                    'source_name' => $rawName,
+                    'npm' => $student ? $student->npm : $rawNpm,
+                    'periods' => [],
+                    'period_summary' => $periodSummary,
+                    'weeks_count' => 0,
+                    'amount' => 0,
+                ];
+                continue;
+            }
+
+            if (!$student) {
+                $errorCount++;
+                $unmatchedCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => 'Nama belum cocok otomatis, pilih mahasiswa di daftar atau daftarkan akun dahulu',
+                    'student_id' => null,
+                    'name' => $rawName !== '' ? $rawName : '(Tanpa nama)',
+                    'source_name' => $rawName,
+                    'npm' => $rawNpm,
+                    'periods' => $periodList,
+                    'period_summary' => $periodSummary,
+                    'weeks_count' => $totalRawWeeks,
+                    'amount' => $totalRawWeeks * $duesRate,
+                ];
+                continue;
+            }
+
+            if ($totalNewWeeks === 0) {
+                $skipCount++;
+                $validatedRows[] = [
+                    'index' => $idx,
+                    'status' => 'skip',
+                    'reason' => 'Semua periode (' . $totalRawWeeks . ' minggu) sudah berstatus Lunas',
+                    'student_id' => $student->id,
+                    'name' => $student->name,
+                    'source_name' => $rawName,
+                    'npm' => $student->npm,
+                    'periods' => $periodList,
+                    'period_summary' => $periodSummary,
+                    'weeks_count' => $totalRawWeeks,
+                    'amount' => 0,
+                ];
+                continue;
+            }
+
+            $calcAmount = $totalNewWeeks * $duesRate;
+            $readyCount++;
+            $totalAmount += $calcAmount;
+
+            $nameMatchHint = strcasecmp($rawName, $student->name) !== 0
+                ? 'Cocok: ' . $rawName . ' -> ' . $student->name . ' (' . $totalNewWeeks . ' mgg)'
+                : 'Siap dicatat (' . $totalNewWeeks . ' minggu)';
+
+            $validatedRows[] = [
+                'index' => $idx,
+                'status' => 'ready',
+                'reason' => $nameMatchHint,
+                'student_id' => $student->id,
+                'name' => $student->name,
+                'source_name' => $rawName,
+                'npm' => $student->npm,
+                'periods' => $periodList,
+                'period_summary' => $periodSummary,
+                'weeks_count' => $totalNewWeeks,
+                'amount' => $calcAmount,
+            ];
+        }
+
+        $warnings = [];
+        if ($unmatchedCount > 0) {
+            $warnings[] = "{$unmatchedCount} nama mahasiswa pada berkas belum cocok otomatis dengan akun terdaftar. Anda dapat memilih akun yang sesuai langsung pada baris atau membiarkannya dilewati.";
+        }
+        if ($readyCount === 0 && $unmatchedCount === 0) {
+            $warnings[] = 'Tidak ada baris iuran baru yang siap disimpan (semua periode sudah lunas).';
+        }
+
+        return [
+            'kind' => 'batch_dues',
+            'title' => 'Draft Matriks Iuran Kas Multi-Periode',
+            'data' => [
+                'semester' => $activeSemester,
+                'date_columns_count' => count($duesBlock['date_columns'] ?? []),
+                'matrix_total_amount' => (int) ($duesBlock['matrix_total_amount'] ?? $totalAmount),
+                'total_amount' => $totalAmount,
+            ],
+            'rows' => $validatedRows,
+            'students_options' => $studentsOptions,
+            'stats' => [
+                'total' => count($validatedRows),
+                'ready' => $readyCount,
+                'skip' => $skipCount,
+                'error' => $errorCount,
+                'total_amount' => $totalAmount,
+            ],
+            'warnings' => $warnings,
+        ];
+    }
+
+    /**
+     * Prepare a combined draft containing BOTH a multi-period dues matrix and bottom cash ledger rows.
+     */
+    private function prepareCombinedKasPayload(
+        array $ledgerAnalysis,
+        string $activeSemester,
+        int $duesRate,
+        float $currentBalance
+    ): array {
+        $duesPayload = $this->preparePivotDuesPayload($ledgerAnalysis['dues_block'], $activeSemester, $duesRate);
+        $duesReadyAmount = (int) ($duesPayload['stats']['total_amount'] ?? 0);
+
+        // Evaluate cash transactions using balance after selected dues inflows so historical sheets do not falsely error.
+        $projectedBalance = $currentBalance + $duesReadyAmount;
+        $txRawRows = $ledgerAnalysis['transactions'] ?? [];
+        $txRows = [];
+        $txReady = 0;
+        $txDefaultChecked = 0;
+        $txError = 0;
+        $txSkip = 0;
+
+        // Apply pemasukan first to simulated balance check before validating pengeluaran.
+        foreach ($txRawRows as $tx) {
+            if (($tx['type'] ?? '') === 'pemasukan' && !empty($tx['default_checked'])) {
+                $projectedBalance += (float) ($tx['amount'] ?? 0);
+            }
+        }
+
+        foreach (array_slice($txRawRows, 0, self::MAX_BATCH_ITEMS) as $idx => $row) {
+            $type = ($row['type'] ?? '') === 'pemasukan' ? 'pemasukan' : 'pengeluaran';
+            $amount = $this->parseAmount($row['amount'] ?? 0);
+            $date = $this->parseDateString((string) ($row['date'] ?? '')) ?: date('Y-m-d');
+            $desc = substr(trim((string) ($row['description'] ?? '')), 0, 200);
+            $defaultChecked = array_key_exists('default_checked', $row) ? (bool) $row['default_checked'] : true;
+            $optionalReason = $row['optional_reason'] ?? null;
+
+            if ($amount < 500 || $desc === '') {
+                $txError++;
+                $txRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => $amount < 500 ? 'Nominal minimal Rp 500' : 'Keterangan kosong',
+                    'type' => $type,
+                    'amount' => (int) round($amount),
+                    'date' => $date,
+                    'description' => $desc !== '' ? $desc : '(Tanpa keterangan)',
+                    'default_checked' => false,
+                ];
+                continue;
+            }
+
+            if (!$this->isDateWithinAllowedRange($date)) {
+                $txError++;
+                $txRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => 'Tanggal di luar rentang 2024-2028',
+                    'type' => $type,
+                    'amount' => (int) round($amount),
+                    'date' => $date,
+                    'description' => $desc,
+                    'default_checked' => false,
+                ];
+                continue;
+            }
+
+            if ($type === 'pengeluaran' && $amount > $projectedBalance) {
+                $txError++;
+                $txRows[] = [
+                    'index' => $idx,
+                    'status' => 'error',
+                    'reason' => 'Melebihi estimasi saldo (Rp ' . number_format($projectedBalance, 0, ',', '.') . ')',
+                    'type' => $type,
+                    'amount' => (int) round($amount),
+                    'date' => $date,
+                    'description' => $desc,
+                    'default_checked' => false,
+                ];
+                continue;
+            }
+
+            if ($type === 'pengeluaran') {
+                $projectedBalance -= $amount;
+            }
+
+            $txReady++;
+            if ($defaultChecked) {
+                $txDefaultChecked++;
+            }
+
+            $txRows[] = [
+                'index' => $idx,
+                'status' => 'ready',
+                'reason' => $optionalReason ?: 'Siap disimpan',
+                'type' => $type,
+                'amount' => (int) round($amount),
+                'date' => $date,
+                'description' => $desc,
+                'default_checked' => $defaultChecked,
+            ];
+        }
+
+        // Also record skipped saldo/recap rows for transparency.
+        foreach ($ledgerAnalysis['skipped_recap_rows'] ?? [] as $recap) {
+            $txSkip++;
+            $txRows[] = [
+                'index' => count($txRows),
+                'status' => 'skip',
+                'reason' => 'Baris rekap saldo (bukan transaksi masuk/keluar)',
+                'type' => 'saldo',
+                'amount' => (int) round((float) ($recap['saldo'] ?? 0)),
+                'date' => (string) ($recap['date'] ?? ''),
+                'description' => (string) ($recap['description'] ?? 'Saldo rekap'),
+                'default_checked' => false,
+            ];
+        }
+
+        $duesStats = $duesPayload['stats'];
+        $combinedReady = (int) ($duesStats['ready'] ?? 0) + $txDefaultChecked;
+        $warnings = $duesPayload['warnings'] ?? [];
+
+        return [
+            'kind' => 'batch_combined_kas',
+            'title' => 'Draft Buku Kas Gabungan (Iuran & Mutasi)',
+            'data' => [
+                'semester' => $activeSemester,
+                'date_columns_count' => (int) ($duesPayload['data']['date_columns_count'] ?? 0),
+                'matrix_total_amount' => (int) ($duesPayload['data']['matrix_total_amount'] ?? 0),
+                'reported_balance' => $ledgerAnalysis['reported_balance'],
+            ],
+            'rows' => [],
+            'dues_rows' => $duesPayload['rows'],
+            'tx_rows' => $txRows,
+            'students_options' => $duesPayload['students_options'],
+            'stats' => [
+                'total' => (int) ($duesStats['total'] ?? 0) + count($txRows),
+                'ready' => $combinedReady,
+                'dues_ready' => (int) ($duesStats['ready'] ?? 0),
+                'tx_ready' => $txReady,
+                'tx_checked' => $txDefaultChecked,
+                'skip' => (int) ($duesStats['skip'] ?? 0) + $txSkip,
+                'error' => (int) ($duesStats['error'] ?? 0) + $txError,
+                'total_amount' => $duesReadyAmount,
+            ],
+            'warnings' => $warnings,
+        ];
+    }
+
     private function prepareBatchTransactionPayload(array $rawRows, string $activeSemester, float $currentBalance): array
     {
         $validatedRows = [];
@@ -1778,6 +2492,8 @@ class ChatbotDocumentCrudService
             'current_balance' => $draft['current_balance'],
             'data' => $draft['data'],
             'rows' => $clientRows,
+            'dues_rows' => is_array($draft['dues_rows'] ?? null) ? $draft['dues_rows'] : [],
+            'tx_rows' => is_array($draft['tx_rows'] ?? null) ? $draft['tx_rows'] : [],
             'stats' => $draft['stats'],
             'students_options' => $draft['students_options'],
             'expires_in_seconds' => max(0, (int) $draft['expires_at'] - time()),
@@ -1808,37 +2524,156 @@ class ChatbotDocumentCrudService
         return null;
     }
 
-    private function findStudentByQuery(string $query): ?User
+    private function findStudentByQuery(string $query, $cachedUsers = null): ?User
     {
         $clean = strtolower(trim($query));
         if ($clean === '') {
             return null;
         }
 
-        $all = User::all();
+        $all = $cachedUsers !== null ? $cachedUsers : User::all();
+        $normQuery = $this->normalizePersonName($clean);
+
+        // 1. Exact name, normalized name, or exact NPM match.
         foreach ($all as $u) {
-            if (strtolower($u->name) === $clean || strtolower((string) $u->npm) === $clean) {
+            if (
+                strtolower($u->name) === $clean
+                || $this->normalizePersonName($u->name) === $normQuery
+                || ($u->npm && strtolower((string) $u->npm) === $clean)
+            ) {
                 return $u;
             }
         }
 
-        foreach ($all as $u) {
-            if (stripos($u->name, $clean) !== false || ($u->npm && stripos((string) $u->npm, $clean) !== false)) {
-                return $u;
-            }
-        }
-
-        $tokens = preg_split('/\s+/', $clean);
-        foreach ($all as $u) {
-            $uLower = strtolower($u->name);
-            foreach ($tokens as $tok) {
-                if (strlen($tok) >= 3 && preg_match('/\b' . preg_quote($tok, '/') . '\b/i', $uLower)) {
-                    return $u;
+        // 2. Direct substring match (only if unique and length >= 4).
+        if (strlen($normQuery) >= 4) {
+            $subMatches = [];
+            foreach ($all as $u) {
+                $uNorm = $this->normalizePersonName($u->name);
+                if (
+                    strpos($uNorm, $normQuery) !== false
+                    || ($u->npm && stripos((string) $u->npm, $clean) !== false)
+                ) {
+                    $subMatches[] = $u;
                 }
             }
+            if (count($subMatches) === 1) {
+                return $subMatches[0];
+            }
+        }
+
+        // 3. Smart abbreviated / initial name matching (e.g. "M. Alwan S", "Nur M Arya N", "Octoryo Qof. S.").
+        $qTokens = array_values(array_filter(explode(' ', $normQuery), function ($t) {
+            return $t !== '';
+        }));
+        if (empty($qTokens)) {
+            return null;
+        }
+
+        $genericTokens = ['m', 'moh', 'muh', 'moch', 'muhammad', 'muhamad', 'mohammad', 'nur', 'dwi', 'tri', 'adi', 'putra', 'putri', 'sri'];
+        $bestUser = null;
+        $bestScore = 0.0;
+        $secondScore = 0.0;
+
+        foreach ($all as $u) {
+            $uNorm = $this->normalizePersonName($u->name);
+            $uTokens = array_values(array_filter(explode(' ', $uNorm), function ($t) {
+                return $t !== '';
+            }));
+            if (empty($uTokens)) {
+                continue;
+            }
+
+            $matchedCount = 0;
+            $distinctiveMatches = 0;
+            $longUnmatched = 0;
+            $usedIdx = [];
+
+            foreach ($qTokens as $qt) {
+                $matchedIdx = null;
+                foreach ($uTokens as $ui => $ut) {
+                    if (isset($usedIdx[$ui])) {
+                        continue;
+                    }
+                    if ($this->nameTokensMatch($qt, $ut)) {
+                        $matchedIdx = $ui;
+                        break;
+                    }
+                }
+
+                if ($matchedIdx !== null) {
+                    $usedIdx[$matchedIdx] = true;
+                    $matchedCount++;
+                    if (strlen($qt) >= 3 && !in_array($qt, $genericTokens, true)) {
+                        $distinctiveMatches++;
+                    }
+                } elseif (strlen($qt) >= 3) {
+                    $longUnmatched++;
+                }
+            }
+
+            // Require at least 1 distinctive full token match and zero unmatched long tokens (when 2+ tokens).
+            if ($distinctiveMatches === 0 || ($longUnmatched > 0 && count($qTokens) >= 2)) {
+                continue;
+            }
+
+            $ratio = $matchedCount / max(1, count($qTokens));
+            if ($ratio < 0.75) {
+                continue;
+            }
+
+            $score = ($distinctiveMatches * 3.0) + ($ratio * 2.0) - (abs(count($uTokens) - count($qTokens)) * 0.15);
+            if ($score > $bestScore) {
+                $secondScore = $bestScore;
+                $bestScore = $score;
+                $bestUser = $u;
+            } elseif ($score > $secondScore) {
+                $secondScore = $score;
+            }
+        }
+
+        if ($bestUser !== null && $bestScore >= 4.0 && ($bestScore - $secondScore) >= 0.4) {
+            return $bestUser;
         }
 
         return null;
+    }
+
+    private function normalizePersonName(string $name): string
+    {
+        $s = strtolower(trim($name));
+        $s = str_replace(["'", '`', '’', '‘'], '', $s);
+        $s = preg_replace('/[^a-z0-9]+/', ' ', $s);
+        return trim((string) preg_replace('/\s+/', ' ', (string) $s));
+    }
+
+    private function nameTokensMatch(string $queryTok, string $userTok): bool
+    {
+        if ($queryTok === $userTok) {
+            return true;
+        }
+
+        // Common Indonesian Muhammad/Mohamad abbreviations: "m", "moh", "muh", "moch".
+        if (in_array($queryTok, ['m', 'moh', 'muh', 'moch'], true) && strpos($userTok, 'm') === 0) {
+            return true;
+        }
+
+        // Single-letter initial matches any token starting with that letter.
+        if (strlen($queryTok) === 1 && strpos($userTok, $queryTok) === 0) {
+            return true;
+        }
+
+        // Shortened token prefix (e.g. "qof" matches "qofar" or "qofiq").
+        if (strlen($queryTok) >= 2 && strpos($userTok, $queryTok) === 0) {
+            return true;
+        }
+
+        // Small spelling variants (e.g. "akhmad" vs "ahmad", "alvian" vs "alfian", "syafii" vs "syafii").
+        if (strlen($queryTok) >= 4 && strlen($userTok) >= 4 && levenshtein($queryTok, $userTok) <= 1) {
+            return true;
+        }
+
+        return false;
     }
 
     private function getPaidWeeksForStudent(int $studentId, string $semester, int $month, int $year): array
@@ -1915,37 +2750,8 @@ class ChatbotDocumentCrudService
 
     private function parseDateString(string $raw): ?string
     {
-        $clean = trim($raw);
-        if ($clean === '') {
-            return null;
-        }
-
-        // Excel serial date (days since 1899-12-30).
-        if (is_numeric($clean) && (float) $clean >= 43000 && (float) $clean <= 55000) {
-            try {
-                return Carbon::create(1899, 12, 30)->addDays((int) floor((float) $clean))->format('Y-m-d');
-            } catch (\Throwable $e) {
-                return null;
-            }
-        }
-
-        if (preg_match('/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/', $clean, $m)) {
-            if (checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
-                return sprintf('%04d-%02d-%02d', (int) $m[1], (int) $m[2], (int) $m[3]);
-            }
-        }
-
-        if (preg_match('/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/', $clean, $m)) {
-            if (checkdate((int) $m[2], (int) $m[1], (int) $m[3])) {
-                return sprintf('%04d-%02d-%02d', (int) $m[3], (int) $m[2], (int) $m[1]);
-            }
-        }
-
-        try {
-            return Carbon::parse($clean)->format('Y-m-d');
-        } catch (\Throwable $e) {
-            return null;
-        }
+        $parsed = $this->ledgerAnalyzer->parseFlexibleDate($raw, false);
+        return $parsed ? $parsed['date'] : null;
     }
 
     private function isDateWithinAllowedRange(string $date): bool
@@ -2025,7 +2831,7 @@ class ChatbotDocumentCrudService
     private function isKindAllowedForRole(string $kind, string $role): bool
     {
         if ($role === 'bendahara') {
-            return in_array($kind, ['single_transaction', 'single_dues', 'batch_dues', 'batch_transactions'], true);
+            return in_array($kind, ['single_transaction', 'single_dues', 'batch_dues', 'batch_transactions', 'batch_combined_kas'], true);
         }
         if (in_array($role, ['admin', 'ketua'], true)) {
             return $kind === 'batch_users';

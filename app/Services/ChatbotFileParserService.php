@@ -10,7 +10,8 @@ class ChatbotFileParserService
 {
     public const MAX_UPLOAD_BYTES = 4194304; // 4 MB
     public const MAX_LENS_BYTES = 3145728; // 3 MB
-    public const MAX_SPREADSHEET_ROWS = 50;
+    public const MAX_SPREADSHEET_ROWS = 200;
+    public const MAX_SPREADSHEET_COLS = 50;
     public const MAX_IMAGE_DIMENSION = 2200;
     public const MAX_SOURCE_DIMENSION = 8000;
     public const QUARANTINE_TTL_SECONDS = 1200; // 20 menit
@@ -98,6 +99,7 @@ class ChatbotFileParserService
                 'file_hash' => $rawHash,
                 'headers' => $parsed['headers'],
                 'rows' => $parsed['rows'],
+                'raw_grid' => $parsed['raw_grid'],
                 'total_rows' => $parsed['total_rows'],
                 'truncated' => $parsed['truncated'],
                 'injection_detected' => $parsed['injection_detected'],
@@ -131,6 +133,7 @@ class ChatbotFileParserService
             'file_hash' => $rawHash,
             'headers' => $parsed['headers'],
             'rows' => $parsed['rows'],
+            'raw_grid' => $parsed['raw_grid'],
             'total_rows' => $parsed['total_rows'],
             'truncated' => $parsed['truncated'],
             'injection_detected' => $parsed['injection_detected'],
@@ -547,10 +550,23 @@ class ChatbotFileParserService
             return ['success' => false, 'error' => 'Berkas CSV harus berisi minimal 1 baris header dan 1 baris data.'];
         }
 
-        $firstLine = $lines[0];
-        $semicolonCount = substr_count($firstLine, ';');
-        $commaCount = substr_count($firstLine, ',');
-        $tabCount = substr_count($firstLine, "\t");
+        // Inspect up to the first 5 non-empty lines so a title banner row does not break delimiter detection.
+        $semicolonCount = 0;
+        $commaCount = 0;
+        $tabCount = 0;
+        $sampled = 0;
+        foreach ($lines as $ln) {
+            if (trim($ln) === '') {
+                continue;
+            }
+            $semicolonCount += substr_count($ln, ';');
+            $commaCount += substr_count($ln, ',');
+            $tabCount += substr_count($ln, "\t");
+            $sampled++;
+            if ($sampled >= 5) {
+                break;
+            }
+        }
 
         $delimiter = ',';
         if ($semicolonCount > $commaCount && $semicolonCount >= $tabCount) {
@@ -563,9 +579,10 @@ class ChatbotFileParserService
         fwrite($stream, $rawBytes);
         rewind($stream);
 
-        $allRows = [];
+        $rawGrid = [];
+        $nonEmptyRows = [];
         while (($row = fgetcsv($stream, 0, $delimiter)) !== false) {
-            $cleaned = array_map([$this, 'sanitizeCellValue'], $row);
+            $cleaned = array_slice(array_map([$this, 'sanitizeCellValue'], $row), 0, self::MAX_SPREADSHEET_COLS);
             $hasNonEmpty = false;
             foreach ($cleaned as $cell) {
                 if ($cell !== '') {
@@ -574,12 +591,16 @@ class ChatbotFileParserService
                 }
             }
             if ($hasNonEmpty) {
-                $allRows[] = $cleaned;
+                $rawGrid[] = $cleaned;
+                $nonEmptyRows[] = $cleaned;
+            } elseif (!empty($rawGrid) && !empty(end($rawGrid))) {
+                // Keep a single blank divider row between stacked sub-tables.
+                $rawGrid[] = [];
             }
         }
         fclose($stream);
 
-        return $this->finalizeParsedSpreadsheet($allRows);
+        return $this->finalizeParsedSpreadsheet($nonEmptyRows, $rawGrid);
     }
 
     private function parseXlsxFile(string $filePath): array
@@ -634,6 +655,7 @@ class ChatbotFileParserService
             }
         }
 
+        $dateStyleIndices = $this->parseXlsxDateStyleIndices($zip);
         $sheetPath = $this->resolveFirstWorksheetPath($zip, $workbookXml);
         $sheetXmlStr = $sheetPath ? $zip->getFromName($sheetPath) : false;
         $zip->close();
@@ -647,8 +669,16 @@ class ChatbotFileParserService
             return ['success' => false, 'error' => 'Struktur data lembar kerja XLSX tidak dapat dibaca.'];
         }
 
-        $allRows = [];
+        $rawGrid = [];
+        $nonEmptyRows = [];
+        $prevRowNum = 0;
         foreach ($sheetXml->sheetData->row as $rowNode) {
+            $currRowNum = isset($rowNode['r']) ? (int) $rowNode['r'] : ($prevRowNum + 1);
+            if ($prevRowNum > 0 && $currRowNum > $prevRowNum + 1 && !empty($rawGrid) && !empty(end($rawGrid))) {
+                // Preserve blank divider between vertically separated tables in XLSX.
+                $rawGrid[] = [];
+            }
+
             $rowCells = [];
             $maxCol = -1;
             foreach ($rowNode->c as $cell) {
@@ -657,19 +687,37 @@ class ChatbotFileParserService
                 if ($colIdx < 0) {
                     $colIdx = $maxCol + 1;
                 }
-                if ($colIdx > 30) {
+                if ($colIdx >= self::MAX_SPREADSHEET_COLS) {
                     continue;
                 }
                 $maxCol = max($maxCol, $colIdx);
                 $type = (string) $cell['t'];
+                $styleIdx = isset($cell['s']) ? (int) $cell['s'] : -1;
                 $val = '';
                 if ($type === 's') {
                     $idx = (int) ((string) $cell->v);
                     $val = $sharedStrings[$idx] ?? '';
                 } elseif ($type === 'inlineStr') {
-                    $val = isset($cell->is->t) ? (string) $cell->is->t : '';
+                    if (isset($cell->is->t)) {
+                        $val = (string) $cell->is->t;
+                    } elseif (isset($cell->is->r)) {
+                        $buf = '';
+                        foreach ($cell->is->r as $run) {
+                            $buf .= (string) $run->t;
+                        }
+                        $val = $buf;
+                    }
+                } elseif ($type === 'e') {
+                    // Formula error cell (#REF!, #DIV/0!, etc.)
+                    $val = '';
                 } else {
                     $val = isset($cell->v) ? (string) $cell->v : '';
+                    if (($type === '' || $type === 'n') && $styleIdx >= 0 && !empty($dateStyleIndices[$styleIdx]) && is_numeric($val)) {
+                        $serial = (float) $val;
+                        if ($serial >= 25569 && $serial <= 73050) {
+                            $val = $this->excelSerialToIsoDate($serial);
+                        }
+                    }
                 }
                 $rowCells[$colIdx] = $this->sanitizeCellValue($val);
             }
@@ -685,12 +733,77 @@ class ChatbotFileParserService
                     }
                 }
                 if ($hasNonEmpty) {
-                    $allRows[] = $normalized;
+                    $rawGrid[] = $normalized;
+                    $nonEmptyRows[] = $normalized;
+                } elseif (!empty($rawGrid) && !empty(end($rawGrid))) {
+                    $rawGrid[] = [];
                 }
+            }
+            $prevRowNum = $currRowNum;
+        }
+
+        return $this->finalizeParsedSpreadsheet($nonEmptyRows, $rawGrid);
+    }
+
+    /**
+     * Read xl/styles.xml so Excel numeric date serials formatted as dates decode to YYYY-MM-DD.
+     */
+    private function parseXlsxDateStyleIndices(\ZipArchive $zip): array
+    {
+        $stylesStr = $zip->getFromName('xl/styles.xml');
+        if ($stylesStr === false) {
+            return [];
+        }
+
+        $xml = @simplexml_load_string($stylesStr, 'SimpleXMLElement', LIBXML_NONET | LIBXML_NOCDATA);
+        if (!$xml) {
+            return [];
+        }
+
+        $customFormats = [];
+        if (isset($xml->numFmts->numFmt)) {
+            foreach ($xml->numFmts->numFmt as $nf) {
+                $id = (int) $nf['numFmtId'];
+                $code = (string) $nf['formatCode'];
+                $customFormats[$id] = $code;
             }
         }
 
-        return $this->finalizeParsedSpreadsheet($allRows);
+        $builtInDateIds = [14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47];
+        $dateStyleMap = [];
+        if (isset($xml->cellXfs->xf)) {
+            $idx = 0;
+            foreach ($xml->cellXfs->xf as $xf) {
+                $numFmtId = (int) $xf['numFmtId'];
+                $isDate = in_array($numFmtId, $builtInDateIds, true);
+                if (!$isDate && isset($customFormats[$numFmtId])) {
+                    $isDate = $this->isExcelDateFormatCode($customFormats[$numFmtId]);
+                }
+                if ($isDate) {
+                    $dateStyleMap[$idx] = true;
+                }
+                $idx++;
+            }
+        }
+
+        return $dateStyleMap;
+    }
+
+    private function isExcelDateFormatCode(string $code): bool
+    {
+        // Strip quoted literal text and bracket modifiers like [Red] or [$Rp-421].
+        $clean = preg_replace('/"[^"]*"/', '', $code);
+        $clean = preg_replace('/\[[^\]]*\]/', '', (string) $clean);
+        $clean = strtolower((string) $clean);
+        // Must contain year/day/month tokens and not purely numeric/currency patterns.
+        return (bool) preg_match('/(?:yy|dd|mmm|d[\/\-\s]m|m[\/\-\s]d|y[\/\-\s]m)/i', $clean);
+    }
+
+    private function excelSerialToIsoDate(float $serial): string
+    {
+        $days = (int) floor($serial);
+        $ts = gmmktime(0, 0, 0, 12, 30, 1899) + ($days * 86400);
+        return gmdate('Y-m-d', $ts);
     }
 
     private function resolveFirstWorksheetPath(\ZipArchive $zip, string $workbookXml): ?string
@@ -743,16 +856,18 @@ class ChatbotFileParserService
         return $index - 1;
     }
 
-    private function finalizeParsedSpreadsheet(array $allRows): array
+    private function finalizeParsedSpreadsheet(array $nonEmptyRows, array $rawGrid = []): array
     {
-        if (count($allRows) < 2) {
+        if (count($nonEmptyRows) < 2) {
             return ['success' => false, 'error' => 'Spreadsheet tidak memiliki baris data (hanya kosong atau header saja).'];
         }
 
-        $headers = array_shift($allRows);
-        $totalRows = count($allRows);
+        $grid = !empty($rawGrid) ? $rawGrid : $nonEmptyRows;
+        $headers = array_shift($nonEmptyRows);
+        $totalRows = count($nonEmptyRows);
         $truncated = $totalRows > self::MAX_SPREADSHEET_ROWS;
-        $rows = array_slice($allRows, 0, self::MAX_SPREADSHEET_ROWS);
+        $rows = array_slice($nonEmptyRows, 0, self::MAX_SPREADSHEET_ROWS);
+        $cappedGrid = array_slice($grid, 0, self::MAX_SPREADSHEET_ROWS + 20);
 
         $injectionDetected = $this->detectSpreadsheetPromptInjection($headers, $rows);
 
@@ -760,6 +875,7 @@ class ChatbotFileParserService
             'success' => true,
             'headers' => $headers,
             'rows' => $rows,
+            'raw_grid' => $cappedGrid,
             'total_rows' => $totalRows,
             'truncated' => $truncated,
             'injection_detected' => $injectionDetected,

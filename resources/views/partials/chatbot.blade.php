@@ -3909,21 +3909,122 @@
         let tableRows = '';
 
         if (draft.kind === 'batch_dues') {
-            tableHeaders = '<th>Pilih</th><th>Mahasiswa</th><th>Minggu</th><th>Status</th>';
+            const options = Array.isArray(draft.students_options) ? draft.students_options : [];
+            tableHeaders = '<th>Pilih</th><th>Mahasiswa</th><th>Periode / Nominal</th><th>Status</th>';
             rows.forEach(r => {
+                const idxNum = Number(r.index);
                 const isReady = r.status === 'ready';
+                const canMapStudent = r.status === 'error' && !r.student_id && options.length > 0 && Number(r.weeks_count || 0) > 0;
                 const statusClass = 'is-' + r.status;
-                const statusText = isReady ? 'Siap' : (r.status === 'skip' ? 'Lewati' : 'Error');
-                const wkText = Array.isArray(r.weeks) && r.weeks.length ? ('Mg ' + r.weeks.join(',')) : '-';
+                const statusText = isReady ? 'Siap' : (r.status === 'skip' ? 'Lewati' : 'Perlu Cek');
+                const periodText = r.period_summary
+                    ? escapeHtml(r.period_summary)
+                    : (Array.isArray(r.weeks) && r.weeks.length ? ('Mg ' + escapeHtml(r.weeks.join(','))) : '-');
+                let studentCell = `<strong>${escapeHtml(r.name)}</strong><br><span style="color:#475569;">${escapeHtml(r.npm || '-')}</span>`;
+                if (canMapStudent) {
+                    let optsHtml = '<option value="">-- Pilih akun mahasiswa --</option>';
+                    options.forEach(st => {
+                        optsHtml += `<option value="${Number(st.id)}">${escapeHtml(st.name)} (${escapeHtml(st.npm)})</option>`;
+                    });
+                    studentCell = `<strong>${escapeHtml(r.name)}</strong>`
+                        + `<select id="df-map-student-${id}-${idxNum}" data-draft-id="${id}" data-row-idx="${idxNum}" data-target-input="df-row-${id}" onchange="onDraftStudentSelect(this)" aria-label="Pilih akun untuk ${escapeHtml(r.name)}" style="display:block; width:100%; min-width:120px; margin-top:3px; padding:3px 4px; border:1px solid #94a3b8; border-radius:5px; font-size:10.5px; color:#0f172a; background:#ffffff;">${optsHtml}</select>`;
+                }
                 tableRows += `
                     <tr>
-                        <td><input type="checkbox" name="df-row-${id}" value="${Number(r.index)}" ${isReady ? 'checked' : 'disabled'} onchange="updateBatchConfirmLabel('${id}')"></td>
-                        <td><strong>${escapeHtml(r.name)}</strong><br><span style="color:#475569;">${escapeHtml(r.npm || '-')}</span></td>
-                        <td>${escapeHtml(wkText)}<br><span style="color:#475569;">${r.amount > 0 ? formatRupiahUi(r.amount) : '-'}</span></td>
+                        <td><input type="checkbox" id="df-cb-row-${id}-${idxNum}" name="df-row-${id}" value="${idxNum}" ${isReady ? 'checked' : 'disabled'} data-draft-id="${id}" onchange="updateBatchConfirmLabel(this.dataset.draftId)"></td>
+                        <td>${studentCell}</td>
+                        <td><div style="font-size:10.5px; color:#0f172a;">${periodText}</div><span style="color:#475569;">${r.amount > 0 ? formatRupiahUi(r.amount) : '-'}</span></td>
                         <td><span class="chatbot-row-status ${statusClass}">${statusText}</span><div style="font-size:10px; color:#475569; margin-top:2px;">${escapeHtml(r.reason || '')}</div></td>
                     </tr>
                 `;
             });
+        } else if (draft.kind === 'batch_combined_kas') {
+            const duesRows = Array.isArray(draft.dues_rows) ? draft.dues_rows : [];
+            const txRows = Array.isArray(draft.tx_rows) ? draft.tx_rows : [];
+            const options = Array.isArray(draft.students_options) ? draft.students_options : [];
+
+            let duesRowsHtml = '';
+            duesRows.forEach(r => {
+                const idxNum = Number(r.index);
+                const isReady = r.status === 'ready';
+                const canMapStudent = r.status === 'error' && !r.student_id && options.length > 0 && Number(r.weeks_count || 0) > 0;
+                const statusClass = 'is-' + r.status;
+                const statusText = isReady ? 'Siap' : (r.status === 'skip' ? 'Lewati' : 'Perlu Cek');
+                let studentCell = `<strong>${escapeHtml(r.name)}</strong><br><span style="color:#475569;">${escapeHtml(r.npm || '-')}</span>`;
+                if (canMapStudent) {
+                    let optsHtml = '<option value="">-- Pilih akun mahasiswa --</option>';
+                    options.forEach(st => {
+                        optsHtml += `<option value="${Number(st.id)}">${escapeHtml(st.name)} (${escapeHtml(st.npm)})</option>`;
+                    });
+                    studentCell = `<strong>${escapeHtml(r.name)}</strong>`
+                        + `<select id="df-map-student-${id}-${idxNum}" data-draft-id="${id}" data-row-idx="${idxNum}" data-target-input="df-dues-row-${id}" onchange="onDraftStudentSelect(this)" aria-label="Pilih akun untuk ${escapeHtml(r.name)}" style="display:block; width:100%; min-width:120px; margin-top:3px; padding:3px 4px; border:1px solid #94a3b8; border-radius:5px; font-size:10.5px; color:#0f172a; background:#ffffff;">${optsHtml}</select>`;
+                }
+                duesRowsHtml += `
+                    <tr>
+                        <td><input type="checkbox" id="df-cb-dues-${id}-${idxNum}" name="df-dues-row-${id}" value="${idxNum}" ${isReady ? 'checked' : 'disabled'} data-draft-id="${id}" onchange="updateBatchConfirmLabel(this.dataset.draftId)"></td>
+                        <td>${studentCell}</td>
+                        <td><div style="font-size:10.5px; color:#0f172a;">${escapeHtml(r.period_summary || '-')}</div><span style="color:#475569;">${r.amount > 0 ? formatRupiahUi(r.amount) : '-'}</span></td>
+                        <td><span class="chatbot-row-status ${statusClass}">${statusText}</span><div style="font-size:10px; color:#475569; margin-top:2px;">${escapeHtml(r.reason || '')}</div></td>
+                    </tr>
+                `;
+            });
+
+            let txRowsHtml = '';
+            txRows.forEach(r => {
+                const idxNum = Number(r.index);
+                const isReady = r.status === 'ready';
+                const isChecked = isReady && r.default_checked !== false;
+                const statusClass = 'is-' + r.status;
+                const statusText = isReady ? (isChecked ? 'Siap' : 'Opsional') : (r.status === 'skip' ? 'Lewati' : 'Error');
+                const typeLabel = r.type === 'pemasukan' ? 'Pemasukan' : (r.type === 'pengeluaran' ? 'Pengeluaran' : 'Rekap Saldo');
+                txRowsHtml += `
+                    <tr>
+                        <td><input type="checkbox" name="df-tx-row-${id}" value="${idxNum}" ${isChecked ? 'checked' : ''} ${isReady ? '' : 'disabled'} data-draft-id="${id}" onchange="updateBatchConfirmLabel(this.dataset.draftId)"></td>
+                        <td><strong>${escapeHtml(r.description)}</strong><br><span style="color:#475569;">${escapeHtml(typeLabel)} · ${escapeHtml(r.date || '-')}</span></td>
+                        <td style="white-space:nowrap;">${formatRupiahUi(r.amount || 0)}</td>
+                        <td><span class="chatbot-row-status ${statusClass}">${statusText}</span><div style="font-size:10px; color:#475569; margin-top:2px;">${escapeHtml(r.reason || '')}</div></td>
+                    </tr>
+                `;
+            });
+
+            return `
+                <div class="chatbot-draft-stats">
+                    <span class="chatbot-stat-pill is-ready">Iuran Siap: ${Number(stats.dues_ready || 0)}</span>
+                    <span class="chatbot-stat-pill is-ready">Mutasi Siap: ${Number(stats.tx_ready || 0)}</span>
+                    <span class="chatbot-stat-pill is-skip">Lewati: ${Number(stats.skip || 0)}</span>
+                    <span class="chatbot-stat-pill is-error">Perlu Cek: ${Number(stats.error || 0)}</span>
+                </div>
+                <div style="margin-top:8px;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:4px;">
+                        <strong style="font-size:11px; color:#0f172a;">1. Matriks Iuran Mahasiswa (${duesRows.length} baris)</strong>
+                        <span style="display:inline-flex; gap:6px;">
+                            <button type="button" data-draft-id="${id}" data-target-name="df-dues-row-${id}" onclick="toggleDraftSectionChecks(this.dataset.draftId, this.dataset.targetName, true)" style="font-size:10px; color:#1d4ed8; background:none; border:none; padding:2px 4px; cursor:pointer; font-weight:600;">Pilih Semua</button>
+                            <button type="button" data-draft-id="${id}" data-target-name="df-dues-row-${id}" onclick="toggleDraftSectionChecks(this.dataset.draftId, this.dataset.targetName, false)" style="font-size:10px; color:#475569; background:none; border:none; padding:2px 4px; cursor:pointer; font-weight:600;">Kosongkan</button>
+                        </span>
+                    </div>
+                    <div class="chatbot-draft-table-wrap">
+                        <table class="chatbot-draft-table">
+                            <thead><tr><th>Pilih</th><th>Mahasiswa</th><th>Periode / Nominal</th><th>Status</th></tr></thead>
+                            <tbody>${duesRowsHtml}</tbody>
+                        </table>
+                    </div>
+                </div>
+                <div style="margin-top:10px;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:4px;">
+                        <strong style="font-size:11px; color:#0f172a;">2. Transaksi Mutasi Kas (${txRows.length} baris)</strong>
+                        <span style="display:inline-flex; gap:6px;">
+                            <button type="button" data-draft-id="${id}" data-target-name="df-tx-row-${id}" onclick="toggleDraftSectionChecks(this.dataset.draftId, this.dataset.targetName, true)" style="font-size:10px; color:#1d4ed8; background:none; border:none; padding:2px 4px; cursor:pointer; font-weight:600;">Pilih Semua</button>
+                            <button type="button" data-draft-id="${id}" data-target-name="df-tx-row-${id}" onclick="toggleDraftSectionChecks(this.dataset.draftId, this.dataset.targetName, false)" style="font-size:10px; color:#475569; background:none; border:none; padding:2px 4px; cursor:pointer; font-weight:600;">Kosongkan</button>
+                        </span>
+                    </div>
+                    <div class="chatbot-draft-table-wrap">
+                        <table class="chatbot-draft-table">
+                            <thead><tr><th>Pilih</th><th>Keterangan</th><th>Nominal</th><th>Status</th></tr></thead>
+                            <tbody>${txRowsHtml}</tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
         } else if (draft.kind === 'batch_transactions') {
             tableHeaders = '<th>Pilih</th><th>Keterangan</th><th>Nominal</th><th>Status</th>';
             rows.forEach(r => {
@@ -3987,8 +4088,40 @@
         }
     };
 
+    window.onDraftStudentSelect = function(selectEl) {
+        if (!selectEl) return;
+        const draftId = selectEl.dataset.draftId || '';
+        const rowIdx = selectEl.dataset.rowIdx || '';
+        const targetInput = selectEl.dataset.targetInput || '';
+        const cbId = targetInput.indexOf('dues') !== -1
+            ? ('df-cb-dues-' + draftId + '-' + rowIdx)
+            : ('df-cb-row-' + draftId + '-' + rowIdx);
+        const cb = document.getElementById(cbId);
+        const hasVal = Number(selectEl.value || 0) > 0;
+        if (cb) {
+            cb.disabled = !hasVal;
+            cb.checked = hasVal;
+        }
+        updateBatchConfirmLabel(draftId);
+    };
+
+    window.toggleDraftSectionChecks = function(draftId, inputName, checked) {
+        document.querySelectorAll(`input[name="${inputName}"]:not(:disabled)`).forEach(cb => {
+            cb.checked = Boolean(checked);
+        });
+        updateBatchConfirmLabel(draftId);
+    };
+
     window.updateBatchConfirmLabel = function(draftId) {
-        const count = document.querySelectorAll(`input[name="df-row-${draftId}"]:checked`).length;
+        const draft = window._chatbotDraftStore[draftId];
+        let count = 0;
+        if (draft && draft.kind === 'batch_combined_kas') {
+            const dCount = document.querySelectorAll(`input[name="df-dues-row-${draftId}"]:checked`).length;
+            const tCount = document.querySelectorAll(`input[name="df-tx-row-${draftId}"]:checked`).length;
+            count = dCount + tCount;
+        } else {
+            count = document.querySelectorAll(`input[name="df-row-${draftId}"]:checked`).length;
+        }
         const btn = document.getElementById('draft-confirm-btn-' + draftId);
         if (btn) {
             btn.disabled = count <= 0;
@@ -4023,8 +4156,31 @@
             };
         }
 
+        if (draft.kind === 'batch_combined_kas') {
+            const selectedDues = [];
+            const selectedTx = [];
+            const studentOverrides = {};
+            document.querySelectorAll(`input[name="df-dues-row-${draftId}"]:checked`).forEach(cb => {
+                const idx = Number(cb.value);
+                selectedDues.push(idx);
+                const mapSel = document.getElementById(`df-map-student-${draftId}-${idx}`);
+                if (mapSel && Number(mapSel.value || 0) > 0) {
+                    studentOverrides[idx] = Number(mapSel.value);
+                }
+            });
+            document.querySelectorAll(`input[name="df-tx-row-${draftId}"]:checked`).forEach(cb => {
+                selectedTx.push(Number(cb.value));
+            });
+            return {
+                selected_dues_indices: selectedDues,
+                selected_tx_indices: selectedTx,
+                student_overrides: studentOverrides,
+            };
+        }
+
         const selected = [];
         const editedRows = {};
+        const studentOverrides = {};
         document.querySelectorAll(`input[name="df-row-${draftId}"]:checked`).forEach(cb => {
             const idx = Number(cb.value);
             selected.push(idx);
@@ -4037,11 +4193,20 @@
                         npm: npmInp ? npmInp.value.trim() : '',
                     };
                 }
+            } else if (draft.kind === 'batch_dues') {
+                const mapSel = document.getElementById(`df-map-student-${draftId}-${idx}`);
+                if (mapSel && Number(mapSel.value || 0) > 0) {
+                    studentOverrides[idx] = Number(mapSel.value);
+                }
             }
         });
-        return draft.kind === 'batch_users'
-            ? { selected_indices: selected, edited_rows: editedRows }
-            : { selected_indices: selected };
+        if (draft.kind === 'batch_users') {
+            return { selected_indices: selected, edited_rows: editedRows };
+        }
+        if (draft.kind === 'batch_dues') {
+            return { selected_indices: selected, student_overrides: studentOverrides };
+        }
+        return { selected_indices: selected };
     }
 
     function setDraftCardControlsDisabled(draftId, disabled) {

@@ -385,6 +385,9 @@ class ChatbotDocumentController extends Controller
                 'month',
                 'year',
                 'selected_indices',
+                'selected_dues_indices',
+                'selected_tx_indices',
+                'student_overrides',
                 'edited_rows',
             ]);
 
