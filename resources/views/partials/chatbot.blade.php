@@ -3977,10 +3977,11 @@
                 const statusClass = 'is-' + r.status;
                 const statusText = isReady ? (isChecked ? 'Siap' : 'Opsional') : (r.status === 'skip' ? 'Lewati' : 'Error');
                 const typeLabel = r.type === 'pemasukan' ? 'Pemasukan' : (r.type === 'pengeluaran' ? 'Pengeluaran' : 'Rekap Saldo');
+                const semPart = r.semester ? (' · ' + r.semester) : '';
                 txRowsHtml += `
                     <tr>
                         <td><input type="checkbox" name="df-tx-row-${id}" value="${idxNum}" ${isChecked ? 'checked' : ''} ${isReady ? '' : 'disabled'} data-draft-id="${id}" onchange="updateBatchConfirmLabel(this.dataset.draftId)"></td>
-                        <td><strong>${escapeHtml(r.description)}</strong><br><span style="color:#475569;">${escapeHtml(typeLabel)} · ${escapeHtml(r.date || '-')}</span></td>
+                        <td><strong>${escapeHtml(r.description)}</strong><br><span style="color:#475569;">${escapeHtml(typeLabel)} · ${escapeHtml(r.date || '-')}${escapeHtml(semPart)}</span></td>
                         <td style="white-space:nowrap;">${formatRupiahUi(r.amount || 0)}</td>
                         <td><span class="chatbot-row-status ${statusClass}">${statusText}</span><div style="font-size:10px; color:#475569; margin-top:2px;">${escapeHtml(r.reason || '')}</div></td>
                     </tr>
@@ -4723,6 +4724,15 @@
                 year: draft.data.year,
                 weeks: draft.data.weeks,
                 date: draft.data.date,
+            };
+        } else if (draft.kind === 'batch_combined_kas') {
+            payload = {
+                selected_dues_indices: Array.isArray(draft.dues_rows)
+                    ? draft.dues_rows.filter(r => r.status === 'ready').map(r => r.index)
+                    : [],
+                selected_tx_indices: Array.isArray(draft.tx_rows)
+                    ? draft.tx_rows.filter(r => r.status === 'ready' && r.default_checked !== false).map(r => r.index)
+                    : [],
             };
         } else if (Array.isArray(draft.rows)) {
             payload = {

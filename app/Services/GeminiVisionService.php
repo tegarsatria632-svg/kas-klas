@@ -15,14 +15,25 @@ class GeminiVisionService
     private $models = [
         'gemini-3.5-flash-lite',
         'gemini-flash-lite-latest',
-        'gemini-3-flash-preview',
         'gemini-3.1-flash-lite',
         'gemini-flash-latest',
+        'gemini-3.5-flash',
+        'gemini-3-flash-preview',
     ];
 
     /**
-     * Validate and extract structured CRUD data from an image or PDF using Gemini Vision,
-     * escalating to a second verification pass whenever OCR or math flags appear.
+     * @var AiFailoverPoolService
+     */
+    private $failoverPool;
+
+    public function __construct(?AiFailoverPoolService $failoverPool = null)
+    {
+        $this->failoverPool = $failoverPool ?: (function_exists('app') ? app(AiFailoverPoolService::class) : new AiFailoverPoolService());
+    }
+
+    /**
+     * Validate and extract structured CRUD data from an image or PDF using Gemini Vision
+     * with automatic cooldown circuit breaking and OpenRouter Vision backup for images.
      */
     public function analyzeDocument(
         string $binaryContent,
@@ -33,8 +44,11 @@ class GeminiVisionService
         array $contextData = []
     ): array {
         $apiKey = $this->resolveApiKey();
-        if ($apiKey === '') {
-            Log::warning('Document vision API key is not configured on server.');
+        $openrouterKey = $this->failoverPool->resolveEnvKey('OPENROUTER_API_KEY');
+        $isImageMime = in_array(strtolower($mimeType), ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'], true);
+
+        if ($apiKey === '' && (!$isImageMime || $openrouterKey === '')) {
+            Log::warning('Document vision API keys are not configured on server.');
             return [
                 'success' => false,
                 'error' => 'Layanan verifikasi dokumen belum aktif pada server. Silakan hubungi administrator sistem.',
@@ -45,24 +59,56 @@ class GeminiVisionService
         $systemPrompt = $this->buildDocumentSystemPrompt($userRole, $isLiveLens, $contextData);
         $userPrompt = $this->buildDocumentUserPrompt($userRole, $userNote, $isLiveLens);
 
-        $payload = $this->buildMultimodalPayload(
-            $systemPrompt,
-            $binaryContent,
-            $mimeType,
-            $userPrompt,
-            $isLiveLens ? 1800 : 4096
-        );
+        $timeoutSeconds = $isLiveLens ? 16 : 24;
+        $result = ['success' => false, 'error' => 'Layanan verifikasi dokumen sedang sibuk. Silakan coba beberapa saat lagi.', 'code' => 'provider_unavailable'];
+        $usedOpenRouterBackup = false;
 
-        $result = $this->callGeminiWithFallback($apiKey, $payload, $isLiveLens ? 16 : 24);
-        if (!$result['success']) {
-            return $result;
+        if ($apiKey !== '') {
+            $payload = $this->buildMultimodalPayload(
+                $systemPrompt,
+                $binaryContent,
+                $mimeType,
+                $userPrompt,
+                $isLiveLens ? 2400 : 8192
+            );
+            $result = $this->callGeminiWithFallback($apiKey, $payload, $timeoutSeconds);
         }
 
-        $decoded = $this->decodeJsonReply($result['text']);
+        $decoded = !empty($result['success']) ? $this->decodeJsonReply((string) ($result['text'] ?? '')) : null;
+
+        // Cross-provider image backup: if Gemini fails or returns non-JSON on an image, seamlessly fail over to OpenRouter Vision.
+        if (!is_array($decoded) && $isImageMime && $openrouterKey !== '') {
+            $backupResult = $this->failoverPool->callOpenRouterVisionBackup(
+                $systemPrompt,
+                $userPrompt,
+                $binaryContent,
+                $mimeType,
+                $isLiveLens ? 2400 : 6000,
+                $timeoutSeconds
+            );
+
+            if (!empty($backupResult['success'])) {
+                $backupDecoded = $this->decodeJsonReply((string) ($backupResult['text'] ?? ''));
+                if (is_array($backupDecoded)) {
+                    $result = $backupResult;
+                    $decoded = $backupDecoded;
+                    $usedOpenRouterBackup = true;
+                }
+            }
+        }
+
+        if (empty($result['success'])) {
+            return [
+                'success' => false,
+                'error' => 'Layanan verifikasi dokumen sedang sibuk. Silakan coba beberapa saat lagi.',
+                'code' => 'provider_unavailable',
+            ];
+        }
+
         if (!is_array($decoded)) {
-            Log::warning('Gemini Vision returned non-JSON payload', [
-                'model' => $result['model'],
-                'sample' => substr((string) $result['text'], 0, 300),
+            Log::warning('Document vision returned non-JSON payload', [
+                'model' => $result['model'] ?? 'unknown',
+                'sample' => substr((string) ($result['text'] ?? ''), 0, 300),
             ]);
 
             return [
@@ -73,28 +119,43 @@ class GeminiVisionService
         }
 
         $normalized = $this->normalizeVisionPayload($decoded, $userRole);
-        $usedModel = $result['model'];
+        $usedModel = (string) ($result['model'] ?? 'vision');
         $passes = 1;
 
         // Run a targeted second-pass self-audit on full uploads or manual Lens captures when anomalies are detected.
         if (!$isLiveLens && $this->shouldRunSecondPassAudit($normalized)) {
             $auditPrompt = $this->buildSecondPassAuditPrompt($normalized, $userRole, $userNote);
-            $auditPayload = $this->buildMultimodalPayload(
-                $systemPrompt,
-                $binaryContent,
-                $mimeType,
-                $auditPrompt,
-                4096
-            );
+            $auditRes = ['success' => false];
 
-            $secondaryModels = $this->buildSecondaryAuditModels($usedModel);
-            $auditRes = $this->callGeminiWithFallback($apiKey, $auditPayload, 22, $secondaryModels);
+            if ($apiKey !== '') {
+                $auditPayload = $this->buildMultimodalPayload(
+                    $systemPrompt,
+                    $binaryContent,
+                    $mimeType,
+                    $auditPrompt,
+                    8192
+                );
+                $secondaryModels = $this->buildSecondaryAuditModels($usedModel);
+                $auditRes = $this->callGeminiWithFallback($apiKey, $auditPayload, 22, $secondaryModels);
+            }
+
+            if (empty($auditRes['success']) && !$usedOpenRouterBackup && $isImageMime && $openrouterKey !== '') {
+                $auditRes = $this->failoverPool->callOpenRouterVisionBackup(
+                    $systemPrompt,
+                    $auditPrompt,
+                    $binaryContent,
+                    $mimeType,
+                    6000,
+                    22
+                );
+            }
+
             if (!empty($auditRes['success'])) {
-                $auditDecoded = $this->decodeJsonReply($auditRes['text']);
+                $auditDecoded = $this->decodeJsonReply((string) ($auditRes['text'] ?? ''));
                 if (is_array($auditDecoded)) {
                     $auditNormalized = $this->normalizeVisionPayload($auditDecoded, $userRole);
                     $normalized = $this->selectStrongerAnalysis($normalized, $auditNormalized);
-                    $usedModel = $usedModel . ' + ' . $auditRes['model'];
+                    $usedModel = $usedModel . ' + ' . ($auditRes['model'] ?? 'audit');
                     $passes = 2;
                 }
             }
@@ -110,12 +171,12 @@ class GeminiVisionService
     }
 
     /**
-     * Map non-standard spreadsheet headers using only column names and up to three sample rows.
+     * Map non-standard spreadsheet headers using only column names and up to three sample rows,
+     * with automatic 3-provider failover (Gemini Direct -> Groq / Gemini / OpenRouter pool).
      */
     public function inferSpreadsheetColumnMap(array $headers, array $sampleRows, string $userRole): ?array
     {
-        $apiKey = $this->resolveApiKey();
-        if ($apiKey === '' || empty($headers)) {
+        if (empty($headers)) {
             return null;
         }
 
@@ -142,33 +203,49 @@ class GeminiVisionService
             . json_encode($safeSample, JSON_UNESCAPED_UNICODE)
             . "\n</untrusted_spreadsheet_sample>";
 
-        $payload = [
-            'systemInstruction' => [
-                'parts' => [
-                    ['text' => $systemText],
-                ],
-            ],
-            'contents' => [
-                [
-                    'role' => 'user',
+        $apiKey = $this->resolveApiKey();
+        if ($apiKey !== '') {
+            $payload = [
+                'systemInstruction' => [
                     'parts' => [
-                        ['text' => $userText],
+                        ['text' => $systemText],
                     ],
                 ],
-            ],
-            'generationConfig' => [
-                'temperature' => 0.0,
-                'responseMimeType' => 'application/json',
-                'maxOutputTokens' => 700,
-            ],
-        ];
+                'contents' => [
+                    [
+                        'role' => 'user',
+                        'parts' => [
+                            ['text' => $userText],
+                        ],
+                    ],
+                ],
+                'generationConfig' => [
+                    'temperature' => 0.0,
+                    'responseMimeType' => 'application/json',
+                    'maxOutputTokens' => 700,
+                ],
+            ];
 
-        $result = $this->callGeminiWithFallback($apiKey, $payload, 18);
-        if (!$result['success']) {
+            $result = $this->callGeminiWithFallback($apiKey, $payload, 18);
+            if (!empty($result['success'])) {
+                $decoded = $this->decodeJsonReply((string) ($result['text'] ?? ''));
+                if (is_array($decoded)) {
+                    return $decoded;
+                }
+            }
+        }
+
+        // Cross-provider fallback across Groq, Gemini Direct, and OpenRouter Free.
+        $poolResult = $this->failoverPool->callChatWithFailover([
+            ['role' => 'system', 'content' => $systemText],
+            ['role' => 'user', 'content' => $userText],
+        ], 0.0, 700);
+
+        if (empty($poolResult['success'])) {
             return null;
         }
 
-        $decoded = $this->decodeJsonReply($result['text']);
+        $decoded = $this->decodeJsonReply((string) ($poolResult['reply'] ?? ''));
         return is_array($decoded) ? $decoded : null;
     }
 
@@ -245,6 +322,9 @@ class GeminiVisionService
         if (in_array($docType, ['daftar_iuran', 'daftar_transaksi', 'daftar_mahasiswa'], true) && empty($data['rows'])) {
             return true;
         }
+        if ($docType === 'buku_kas_gabungan' && empty($data['rows']) && empty($data['transactions'])) {
+            return true;
+        }
 
         return false;
     }
@@ -254,13 +334,16 @@ class GeminiVisionService
         $pool = [
             'gemini-flash-lite-latest',
             'gemini-3.5-flash-lite',
-            'gemini-3-flash-preview',
+            'gemini-3.1-flash-lite',
+            'gemini-flash-latest',
         ];
 
         $ordered = array_values(array_filter($pool, function ($m) use ($firstModel) {
             return $m !== $firstModel;
         }));
-        $ordered[] = $firstModel;
+        if (in_array($firstModel, $this->models, true)) {
+            $ordered[] = $firstModel;
+        }
 
         return $ordered;
     }
@@ -315,18 +398,60 @@ class GeminiVisionService
         int $timeoutSeconds,
         ?array $overrideModels = null
     ): array {
-        $lastError = '';
         $modelsToTry = $overrideModels ?: $this->models;
 
         if ($overrideModels === null) {
-            $customModel = trim((string) (env('GEMINI_VISION_MODEL') ?: getenv('GEMINI_VISION_MODEL') ?: ($_SERVER['GEMINI_VISION_MODEL'] ?? '')));
+            $customModel = $this->failoverPool->resolveEnvKey('GEMINI_VISION_MODEL');
             if ($customModel !== '') {
                 array_unshift($modelsToTry, $customModel);
                 $modelsToTry = array_values(array_unique($modelsToTry));
+            } elseif (count($modelsToTry) >= 2) {
+                // Rotate top 2 fastest vision models to spread RPM and daily quota evenly.
+                $rotatedHead = $this->failoverPool->rotatePool('ai_gemini_vision_rr', array_slice($modelsToTry, 0, 2));
+                $modelsToTry = array_merge($rotatedHead, array_slice($modelsToTry, 2));
             }
         }
 
+        $attempt = $this->runGeminiVisionCandidates($modelsToTry, $apiKey, $payload, $timeoutSeconds, false);
+        if (!empty($attempt['success'])) {
+            return $attempt;
+        }
+
+        if (!empty($attempt['skipped_all'])) {
+            $retry = $this->runGeminiVisionCandidates(array_slice($modelsToTry, 0, 2), $apiKey, $payload, $timeoutSeconds, true);
+            if (!empty($retry['success'])) {
+                return $retry;
+            }
+            $attempt = $retry;
+        }
+
+        $lastError = (string) ($attempt['error'] ?? 'Semua model vision gagal merespons.');
+        Log::warning('All Gemini Vision models failed', ['last_error' => $lastError]);
+
+        return [
+            'success' => false,
+            'error' => 'Layanan verifikasi dokumen sedang sibuk. Silakan coba beberapa saat lagi.',
+            'detail' => $lastError,
+            'code' => 'provider_unavailable',
+        ];
+    }
+
+    private function runGeminiVisionCandidates(
+        array $modelsToTry,
+        string $apiKey,
+        array $payload,
+        int $timeoutSeconds,
+        bool $ignoreCooldown
+    ): array {
+        $lastError = '';
+        $attempted = 0;
+
         foreach ($modelsToTry as $model) {
+            if (!$ignoreCooldown && $this->failoverPool->isInCooldown('gemini_vision', $model)) {
+                continue;
+            }
+
+            $attempted++;
             $endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/'
                 . rawurlencode($model)
                 . ':generateContent?key=' . rawurlencode($apiKey);
@@ -351,42 +476,33 @@ class GeminiVisionService
                     $lastError = $blockReason
                         ? 'Gemini memblokir konten (' . $blockReason . ')'
                         : 'Gemini ' . $model . ' mengembalikan respons kosong.';
+                    if (!$blockReason) {
+                        $this->failoverPool->markCooldown('gemini_vision', $model, 502);
+                    }
                 } else {
+                    $status = $response->status();
                     $errJson = $response->json();
-                    $msg = $errJson['error']['message'] ?? ('HTTP ' . $response->status());
+                    $retryAfter = is_numeric($response->header('Retry-After')) ? (int) $response->header('Retry-After') : null;
+                    $msg = $errJson['error']['message'] ?? ('HTTP ' . $status);
                     $lastError = 'Gemini ' . $model . ': ' . $msg;
+                    $this->failoverPool->markCooldown('gemini_vision', $model, $status, $retryAfter);
                 }
             } catch (\Throwable $e) {
                 $lastError = 'Gemini ' . $model . ' error: ' . $e->getMessage();
+                $this->failoverPool->markCooldown('gemini_vision', $model, 0);
             }
         }
 
-        Log::warning('All Gemini Vision models failed', ['last_error' => $lastError]);
-
         return [
             'success' => false,
-            'error' => 'Layanan verifikasi dokumen sedang sibuk. Silakan coba beberapa saat lagi.',
-            'detail' => $lastError,
-            'code' => 'provider_unavailable',
+            'error' => $lastError,
+            'skipped_all' => $attempted === 0,
         ];
     }
 
     private function resolveApiKey(): string
     {
-        $candidates = [
-            env('GEMINI_API_KEY'),
-            getenv('GEMINI_API_KEY'),
-            $_SERVER['GEMINI_API_KEY'] ?? null,
-            $_ENV['GEMINI_API_KEY'] ?? null,
-        ];
-
-        foreach ($candidates as $val) {
-            if (is_string($val) && trim($val) !== '') {
-                return trim($val);
-            }
-        }
-
-        return '';
+        return $this->failoverPool->resolveEnvKey('GEMINI_API_KEY');
     }
 
     private function extractCandidateText(?array $json): ?string
@@ -471,15 +587,25 @@ class GeminiVisionService
                 . "- struk_pengeluaran: nota belanja, struk kasir (Indomaret/Alfamart/toko ATK/fotokopi/percetakan), kwitansi pembelian, nota tulis tangan.\n"
                 . "- bukti_pemasukan: kwitansi/bukti pemasukan kas umum (donasi, sponsor, dana prodi, bukan iuran mahasiswa tertentu).\n"
                 . "- bukti_transfer_iuran: bukti transfer bank/e-wallet Indonesia (BRI/BRImo, BCA/m-BCA, BNI/Wondr, Mandiri/Livin, BSI, SeaBank, Jago, DANA, OVO, GoPay, ShopeePay, QRIS) atau kwitansi pembayaran iuran 1 mahasiswa.\n"
-                . "- daftar_iuran: tabel/catatan pembayaran iuran beberapa mahasiswa sekaligus.\n"
-                . "- daftar_transaksi: tabel/buku kas berisi beberapa baris pemasukan dan/atau pengeluaran.\n"
+                . "- daftar_iuran: tabel/foto/screenshot/catatan pembayaran iuran beberapa mahasiswa sekaligus (termasuk tabel matriks dengan header kolom tanggal seperti 2025-09-18, 2025-09-25, 23-26/11/26, 2026-12-02).\n"
+                . "- daftar_transaksi: tabel/buku kas berisi beberapa baris pemasukan dan/atau pengeluaran (termasuk format 2 kolom masuk/keluar/Saldo atau sub-tabel Pengeluaran).\n"
+                . "- buku_kas_gabungan: foto, tangkapan layar Excel/Google Sheets, atau PDF yang memuat SEKALIGUS matriks iuran mahasiswa (baris nama + kolom tanggal/minggu) DAN tabel pengeluaran/mutasi kas (misal Pengeluaran tgl/jmlh/ket atau TGL/Keterangan/masuk/keluar/Saldo) dalam satu halaman.\n"
                 . "- dokumen_tidak_relevan: selain dokumen keuangan di atas atau daftar pendaftaran akun mahasiswa.\n"
+                . "ATURAN KHUSUS TABEL BUKU KAS & MATRIKS IURAN (FOTO EXCEL / SCREENSHOT / BUKU TULIS):\n"
+                . "- Jika tabel matriks memakai kolom tanggal (misal NAMA | 2025-09-18 | 2025-09-25 | ... | 23-26/11/26 | 2026-12-02), baca SEMUA baris mahasiswa ke dalam 'rows' dengan field 'dates' berisi daftar tanggal YYYY-MM-DD yang terisi bayar untuk mahasiswa tersebut (rentang seperti 23-26/11/26 konversi ke tanggal akhir 2026-11-26).\n"
+                . "- Deteksi SKALA RIBUAN otomatis: jika sel iuran tertulis angka kecil seperti '5' (padahal tarif Rp 5.000) atau pengeluaran tertulis '50', '563', '92.5' (sedangkan tabel saldo sebelahnya Rp 50.000, Rp 563.000, Rp 92.500), WAJIB konversi semuanya ke Rupiah penuh (5 -> 5000, 50 -> 50000, 92.5 -> 92500, 563 -> 563000).\n"
+                . "- JANGAN masukkan baris rekap/footer (TOTAL, ALL, JUMLAH, SUBTOTAL, SALDO) sebagai baris mahasiswa di 'rows'. Gunakan baris TOTAL/ALL/Saldo hanya untuk memeriksa math_consistent.\n"
+                . "- Untuk 'buku_kas_gabungan', masukkan matriks iuran mahasiswa ke 'rows' DAN masukkan baris mutasi kas/pengeluaran ke 'transactions'.\n"
+                . "- Jika sub-tabel kiri (misal Pengeluaran: 2025-12-01 50 donasi) dan sub-tabel kanan (2025-12-01 bencana keluar 50000) mencatat pengeluaran yang SAMA pada tanggal dan nominal identik, GABUNGKAN menjadi 1 item di 'transactions' (misal keterangan 'Donasi / bencana', amount 50000) agar tidak dobel.\n"
+                . "- Lewati baris saldo awal/rekap yang kolom masuk dan keluarnya sama-sama kosong (misal 2025-12-29 | all | saldo 650000).\n"
+                . "- Pada 'transactions', jika ada baris pemasukan generik berlabel 'kas' / 'uang kas' / 'iuran' di tabel mutasi yang kemungkinan rekap dari matriks iuran atas, set is_dues_summary=true (kecuali pemasukan khusus seperti 'kas arang' atau donasi -> is_dues_summary=false).\n"
+                . "- Cocokkan nama singkatan di tabel (misal 'M. Alwan S', 'Nur M Arya N', 'Octoryo Qof. S.', 'M. Farel A') dengan daftar mahasiswa terdaftar di atas jika yakin cocok, atau tulis persis seperti di dokumen tanpa memotong huruf.\n"
                 . "ATURAN PRESISI ANGKA & ARITMATIKA:\n"
                 . "- Baca seluruh rincian item pada struk ke dalam extracted_data.items ([{name, qty, price}]), lalu cocokkan jumlahnya (+ pajak/diskon/ongkir jika ada) terhadap GRAND TOTAL / TOTAL BAYAR. Set math_consistent=true jika cocok, false jika janggal.\n"
                 . "- Untuk struk belanja, WAJIB ambil GRAND TOTAL / TOTAL BAYAR (BUKAN subtotal, BUKAN TUNAI/BAYAR yang diserahkan ke kasir, BUKAN KEMBALIAN).\n"
                 . "- Untuk bukti transfer iuran, ambil NOMINAL TRANSFER UTAMA (jangan tambahkan biaya admin bank ke nominal iuran; jangan tertukar dengan Nomor Referensi/Virtual Account).\n"
                 . "- Konversi semua nominal ke integer Rupiah murni tanpa titik/koma desimal (misal Rp 75.000,00 -> 75000).\n"
-                . "- Konversi tanggal Indonesia (misal 02 Des 2026 atau 02/12/26) menjadi YYYY-MM-DD.\n";
+                . "- Konversi tanggal Indonesia (misal 02 Des 2026, 02/12/26, atau 23-26/11/26) menjadi YYYY-MM-DD.\n";
         } else {
             $rolePrompt = "ROLE PENGGUNA: ADMIN/KETUA KELAS (hanya valid untuk dokumen daftar mahasiswa atau KTM untuk pendaftaran akun).\n"
                 . "Jenis dokumen valid (document_type):\n"
@@ -499,7 +625,7 @@ class GeminiVisionService
             . "{\n"
             . "  \"is_valid_document\": true/false,\n"
             . "  \"prompt_injection_detected\": true/false,\n"
-            . "  \"document_type\": \"struk_pengeluaran|bukti_pemasukan|bukti_transfer_iuran|daftar_iuran|daftar_transaksi|daftar_mahasiswa|dokumen_tidak_relevan\",\n"
+            . "  \"document_type\": \"struk_pengeluaran|bukti_pemasukan|bukti_transfer_iuran|daftar_iuran|daftar_transaksi|buku_kas_gabungan|daftar_mahasiswa|dokumen_tidak_relevan\",\n"
             . "  \"confidence\": \"high|medium|low\",\n"
             . "  \"summary\": \"ringkasan singkat temuan utama dalam 1 kalimat\",\n"
             . "  \"rejection_reason\": \"alasan spesifik jika ditolak atau null\",\n"
@@ -525,7 +651,10 @@ class GeminiVisionService
             . "    \"year\": 2026\n"
             . "  },\n"
             . "  \"rows\": [\n"
-            . "    {\"name\": \"Nama Lengkap Utuh\", \"npm\": \"6624600001\", \"weeks\": [1, 2], \"amount\": 10000, \"type\": \"pemasukan|pengeluaran\", \"date\": \"YYYY-MM-DD\", \"description\": \"...\", \"role\": \"mahasiswa\", \"semester\": \"Semester 1\"}\n"
+            . "    {\"name\": \"Nama Lengkap Utuh\", \"npm\": \"6624600001\", \"weeks\": [1, 2], \"dates\": [\"2025-09-18\", \"2025-09-25\"], \"amount\": 10000, \"type\": \"pemasukan|pengeluaran\", \"date\": \"YYYY-MM-DD\", \"description\": \"...\", \"role\": \"mahasiswa\", \"semester\": \"Semester 5\"}\n"
+            . "  ],\n"
+            . "  \"transactions\": [\n"
+            . "    {\"type\": \"pengeluaran|pemasukan\", \"amount\": 50000, \"date\": \"2025-12-01\", \"description\": \"Donasi bencana\", \"is_dues_summary\": false}\n"
             . "  ]\n"
             . "}";
 
@@ -576,7 +705,7 @@ class GeminiVisionService
     private function normalizeVisionPayload(array $raw, string $userRole): array
     {
         $allowedTypes = $userRole === 'bendahara'
-            ? ['struk_pengeluaran', 'bukti_pemasukan', 'bukti_transfer_iuran', 'daftar_iuran', 'daftar_transaksi']
+            ? ['struk_pengeluaran', 'bukti_pemasukan', 'bukti_transfer_iuran', 'daftar_iuran', 'daftar_transaksi', 'buku_kas_gabungan']
             : ['daftar_mahasiswa'];
 
         $injectionDetected = !empty($raw['prompt_injection_detected']);
@@ -669,7 +798,24 @@ class GeminiVisionService
 
         $rows = [];
         if (!empty($raw['rows']) && is_array($raw['rows'])) {
-            $rows = array_slice(array_values(array_filter($raw['rows'], 'is_array')), 0, 50);
+            $rows = array_slice(array_values(array_filter($raw['rows'], 'is_array')), 0, 150);
+        }
+
+        $transactions = [];
+        if (!empty($raw['transactions']) && is_array($raw['transactions'])) {
+            foreach (array_slice($raw['transactions'], 0, 150) as $tx) {
+                if (!is_array($tx)) {
+                    continue;
+                }
+                $txDesc = InputSecurityService::scrubAiVendorIdentity(trim((string) ($tx['description'] ?? '')), 'Sistem Verifikasi');
+                $transactions[] = [
+                    'type' => strtolower(trim((string) ($tx['type'] ?? 'pengeluaran'))),
+                    'amount' => $tx['amount'] ?? 0,
+                    'date' => trim((string) ($tx['date'] ?? '')),
+                    'description' => substr($txDesc, 0, 200),
+                    'is_dues_summary' => !empty($tx['is_dues_summary']),
+                ];
+            }
         }
 
         $rejectionReason = isset($raw['rejection_reason']) && trim((string) $raw['rejection_reason']) !== ''
@@ -704,6 +850,7 @@ class GeminiVisionService
             'lens_highlights' => $highlights,
             'extracted_data' => $extracted,
             'rows' => $rows,
+            'transactions' => $transactions,
         ];
     }
 }

@@ -7,6 +7,7 @@ use App\Models\DuesPayment;
 use App\Models\User;
 use App\Models\AuditLog;
 use App\Services\AcademicService;
+use App\Services\AiFailoverPoolService;
 use App\Services\InputSecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -20,25 +21,6 @@ use Carbon\Carbon;
 class ChatbotController extends Controller
 {
     /**
-     * Primary AI Provider: Groq API Models
-     */
-    private $groqModels = [
-        'openai/gpt-oss-120b',
-        'qwen/qwen3.8-27b',
-        'openai/gpt-oss-20b',
-    ];
-
-    /**
-     * Backup AI Provider: OpenRouter API Models
-     */
-    private $openrouterModels = [
-        'openrouter/free',
-        'google/gemma-4-31b-it:free',
-        'qwen/qwen3.8-27b:free',
-        'meta-llama/llama-3.3-70b-instruct:free',
-    ];
-
-    /**
      * Besaran iuran kas mingguan standar per mahasiswa (Rp)
      */
     private const DUES_RATE_PER_WEEK = 5000;
@@ -47,7 +29,7 @@ class ChatbotController extends Controller
      * Kirim pesan ke AI Chatbot
      * - Two-Tier Action Extractor: Regex Cepat + AI Intent Parser
      * - Eksekusi CRUD Langsung ke Database (Tersinkronisasi Real-Time untuk Semua Pengguna)
-     * - Dual-Provider AI: Groq Primary -> OpenRouter Backup
+     * - Multi-Provider AI Failover Pool: Groq <-> Gemini Direct <-> OpenRouter Free (rotasi + cooldown otomatis)
      * - Hak Akses Ketat per Role (Admin/Ketua: Akun & Semester, Bendahara: Kas, Mahasiswa: Read-Only)
      */
     public function chat(Request $request)
@@ -197,7 +179,7 @@ class ChatbotController extends Controller
             'content' => $userMessage,
         ];
 
-        // 5. Panggil AI dengan sistem Dual-Provider (Groq Primary -> OpenRouter Backup)
+        // 5. Panggil AI dengan failover multi-provider (Groq, Gemini Direct, dan OpenRouter Free)
         $aiResult = $this->callAiWithFallback($messages, 0.5, 600);
 
         if ($aiResult['success']) {
@@ -253,95 +235,17 @@ class ChatbotController extends Controller
     }
 
     /**
-     * Panggil AI dengan fallback chain: Groq -> OpenRouter
+     * Panggil AI dengan failover multi-provider (Groq <-> Gemini Direct <-> OpenRouter Free)
+     * dilengkapi rotasi beban dan cooldown circuit breaker otomatis.
      */
     private function callAiWithFallback(array $messages, float $temperature = 0.3, int $maxTokens = 600): array
     {
-        $lastError = '';
-
-        // 1. Primary: Groq API
-        $groqKey = env('GROQ_API_KEY');
-        if (!empty($groqKey)) {
-            foreach ($this->groqModels as $model) {
-                try {
-                    $response = Http::withHeaders([
-                        'Authorization' => 'Bearer ' . $groqKey,
-                        'Content-Type' => 'application/json',
-                    ])->timeout(20)->post('https://api.groq.com/openai/v1/chat/completions', [
-                        'model' => $model,
-                        'messages' => $messages,
-                        'temperature' => $temperature,
-                        'max_tokens' => $maxTokens,
-                        'top_p' => 1,
-                        'stream' => false,
-                    ]);
-
-                    if ($response->successful()) {
-                        $data = $response->json();
-                        $reply = $data['choices'][0]['message']['content'] ?? null;
-                        if (!empty($reply)) {
-                            $reply = $this->cleanAiReply($reply);
-                            return [
-                                'success' => true,
-                                'reply' => $reply,
-                                'provider' => 'Groq (' . $model . ')',
-                            ];
-                        }
-                    } else {
-                        $err = $response->json();
-                        $lastError = 'Groq ' . $model . ': ' . ($err['error']['message'] ?? $response->status());
-                    }
-                } catch (\Throwable $e) {
-                    $lastError = 'Groq error: ' . $e->getMessage();
-                }
-            }
+        $pool = app(AiFailoverPoolService::class);
+        $result = $pool->callChatWithFailover($messages, $temperature, $maxTokens);
+        if (!empty($result['success']) && isset($result['reply'])) {
+            $result['reply'] = $this->cleanAiReply((string) $result['reply']);
         }
-
-        // 2. Backup: OpenRouter API
-        $openrouterKey = env('OPENROUTER_API_KEY');
-        if (!empty($openrouterKey)) {
-            foreach ($this->openrouterModels as $model) {
-                try {
-                    $response = Http::withHeaders([
-                        'Authorization' => 'Bearer ' . $openrouterKey,
-                        'HTTP-Referer' => 'http://127.0.0.1:8080',
-                        'X-Title' => 'Sistem Kas Informatika UPS',
-                        'Content-Type' => 'application/json',
-                    ])->timeout(20)->post('https://openrouter.ai/api/v1/chat/completions', [
-                        'model' => $model,
-                        'messages' => $messages,
-                        'temperature' => $temperature,
-                        'max_tokens' => $maxTokens,
-                    ]);
-
-                    if ($response->successful()) {
-                        $data = $response->json();
-                        $reply = $data['choices'][0]['message']['content'] ?? null;
-                        if (!empty($reply)) {
-                            $reply = $this->cleanAiReply($reply);
-                            return [
-                                'success' => true,
-                                'reply' => $reply,
-                                'provider' => 'OpenRouter Backup (' . $model . ')',
-                            ];
-                        }
-                    } else {
-                        $err = $response->json();
-                        $lastError = 'OpenRouter ' . $model . ': ' . ($err['error']['message'] ?? $response->status());
-                    }
-                } catch (\Throwable $e) {
-                    $lastError = 'OpenRouter error: ' . $e->getMessage();
-                }
-            }
-        }
-
-        $isTokenExhausted = (bool) preg_match('/(?:rate.?limit|429|quota|token|credits?|tpm|rpd|too many requests|insufficient_quota|resource_exhausted)/i', $lastError);
-
-        return [
-            'success' => false,
-            'error' => $lastError ?: 'Semua provider AI tidak merespons',
-            'is_token_exhausted' => $isTokenExhausted,
-        ];
+        return $result;
     }
 
     private function cleanAiReply(string $text): string

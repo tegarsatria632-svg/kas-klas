@@ -49,6 +49,7 @@ class ChatbotDocumentCrudService
         $docType = $visionData['document_type'] ?? 'dokumen_tidak_relevan';
         $extracted = is_array($visionData['extracted_data'] ?? null) ? $visionData['extracted_data'] : [];
         $rows = is_array($visionData['rows'] ?? null) ? $visionData['rows'] : [];
+        $visionTransactions = is_array($visionData['transactions'] ?? null) ? $visionData['transactions'] : [];
 
         $draftId = Str::uuid()->toString();
         $duplicateFileLog = $this->findPreviousFileHashMatch(
@@ -71,10 +72,34 @@ class ChatbotDocumentCrudService
                 );
             } elseif ($docType === 'bukti_transfer_iuran') {
                 $payload = $this->prepareSingleDuesPayload($extracted, $activeSemester, $duesRate);
+            } elseif ($docType === 'buku_kas_gabungan') {
+                $visionLedger = $this->buildVisionLedgerAnalysis($rows, $visionTransactions, $duesRate);
+                if ($visionLedger['has_pivot_dues'] && $visionLedger['has_transactions']) {
+                    $payload = $this->prepareCombinedKasPayload($visionLedger, $activeSemester, $duesRate, $currentBalance);
+                } elseif ($visionLedger['has_pivot_dues']) {
+                    $payload = $this->preparePivotDuesPayload($visionLedger['dues_block'], $activeSemester, $duesRate);
+                } elseif ($visionLedger['has_transactions']) {
+                    $payload = $this->prepareBatchTransactionPayload($visionLedger['transactions'], $activeSemester, $currentBalance);
+                }
+                if ($payload !== null && !empty($visionLedger['notes'])) {
+                    $payload['warnings'] = array_merge($payload['warnings'] ?? [], $visionLedger['notes']);
+                }
             } elseif ($docType === 'daftar_iuran') {
-                $payload = $this->prepareBatchDuesPayload($rows, $extracted, $activeSemester, $duesRate);
+                if ($this->visionRowsUseDateMatrix($rows)) {
+                    $visionLedger = $this->buildVisionLedgerAnalysis($rows, [], $duesRate);
+                    if ($visionLedger['has_pivot_dues']) {
+                        $payload = $this->preparePivotDuesPayload($visionLedger['dues_block'], $activeSemester, $duesRate);
+                        if (!empty($visionLedger['notes'])) {
+                            $payload['warnings'] = array_merge($payload['warnings'] ?? [], $visionLedger['notes']);
+                        }
+                    }
+                }
+                if ($payload === null) {
+                    $payload = $this->prepareBatchDuesPayload($rows, $extracted, $activeSemester, $duesRate);
+                }
             } elseif ($docType === 'daftar_transaksi') {
-                $payload = $this->prepareBatchTransactionPayload($rows, $activeSemester, $currentBalance);
+                $txInput = !empty($visionTransactions) ? $visionTransactions : $rows;
+                $payload = $this->prepareBatchTransactionPayload($txInput, $activeSemester, $currentBalance);
             }
         } elseif (in_array($user->role, ['admin', 'ketua'], true) && $docType === 'daftar_mahasiswa') {
             $payload = $this->prepareBatchUsersPayload($rows, $activeSemester);
@@ -140,6 +165,8 @@ class ChatbotDocumentCrudService
             'current_balance' => $currentBalance,
             'data' => $payload['data'],
             'rows' => $payload['rows'] ?? [],
+            'dues_rows' => $payload['dues_rows'] ?? [],
+            'tx_rows' => $payload['tx_rows'] ?? [],
             'stats' => $payload['stats'] ?? null,
             'students_options' => $payload['students_options'] ?? [],
             'created_at' => time(),
@@ -725,10 +752,13 @@ class ChatbotDocumentCrudService
             $prefix = $draft['source'] === 'chatbot_lens' ? '[Via Pemindai Kamera] ' : '[Via Unggah Dokumen] ';
             foreach ($plans as $plan) {
                 $st = $plan['student'];
+                $targetSem = !empty($plan['semester']) && in_array($plan['semester'], AcademicService::SEMESTERS, true)
+                    ? $plan['semester']
+                    : $activeSemester;
                 $weeksLabel = implode(', ', array_map(function ($w) {
                     return 'Mg ' . $w;
                 }, $plan['weeks']));
-                $desc = substr("{$prefix}Iuran Kas: {$st->name} ({$weeksLabel} Bln {$plan['month']}/{$plan['year']} - {$activeSemester})", 0, 255);
+                $desc = substr("{$prefix}Iuran Kas: {$st->name} ({$weeksLabel} Bln {$plan['month']}/{$plan['year']} - {$targetSem})", 0, 255);
                 $txDate = !empty($plan['date']) && $this->isDateWithinAllowedRange($plan['date'])
                     ? $plan['date']
                     : Carbon::today()->format('Y-m-d');
@@ -739,8 +769,8 @@ class ChatbotDocumentCrudService
                     'amount' => $plan['amount'],
                     'date' => $txDate,
                     'description' => $desc,
-                    'semester' => $activeSemester,
-                    'tahun_ajaran' => AcademicService::getTahunAjaran($activeSemester),
+                    'semester' => $targetSem,
+                    'tahun_ajaran' => AcademicService::getTahunAjaran($targetSem),
                     'proof_image' => $promotedPath,
                 ]);
 
@@ -751,7 +781,7 @@ class ChatbotDocumentCrudService
                             'week_number' => $wk,
                             'month' => $plan['month'],
                             'year' => $plan['year'],
-                            'semester' => $activeSemester,
+                            'semester' => $targetSem,
                         ],
                         [
                             'kas_transaction_id' => $tx->id,
@@ -855,10 +885,14 @@ class ChatbotDocumentCrudService
             if ($amount < 500 || !$this->isDateWithinAllowedRange($date)) {
                 continue;
             }
+            $itemSem = !empty($row['semester']) && in_array($row['semester'], AcademicService::SEMESTERS, true)
+                ? $row['semester']
+                : $activeSemester;
             $item = [
                 'type' => $type,
                 'amount' => $amount,
                 'date' => $date,
+                'semester' => $itemSem,
                 'description' => substr($prefix . trim((string) ($row['description'] ?? 'Transaksi kas')), 0, 255),
                 'raw_desc' => (string) ($row['description'] ?? ''),
             ];
@@ -877,8 +911,8 @@ class ChatbotDocumentCrudService
             ];
         }
 
-        // Simulate ending balance applying dues + pemasukan inflows before pengeluaran outflows.
-        $simulatedBalance = $this->getSemesterBalance($activeSemester);
+        // Simulate ending balance across class funds applying dues + pemasukan inflows before pengeluaran outflows.
+        $simulatedBalance = max(0.0, $this->getAllSemestersBalance());
         foreach ($duesPlans as $p) {
             $simulatedBalance += $p['amount'];
         }
@@ -898,6 +932,7 @@ class ChatbotDocumentCrudService
             $simulatedBalance -= $outItem['amount'];
         }
 
+        $promotedPath = null;
         $duesRecorded = [];
         $txCreatedIds = [];
         $totalDuesAmount = 0;
@@ -905,6 +940,7 @@ class ChatbotDocumentCrudService
         $totalOutTxAmount = 0;
 
         DB::transaction(function () use (
+            &$promotedPath,
             &$duesRecorded,
             &$txCreatedIds,
             &$totalDuesAmount,
@@ -915,15 +951,23 @@ class ChatbotDocumentCrudService
             $outflowTxs,
             $user,
             $activeSemester,
-            $prefix
+            $prefix,
+            $draft
         ) {
+            if (!empty($draft['is_image']) && !empty($draft['temp_path'])) {
+                $promotedPath = $this->fileParser->promoteImageToPublicNotes($draft['temp_path']);
+            }
+
             // 1. Record dues payments first so balance reflects all student contributions.
             foreach ($duesPlans as $plan) {
                 $st = $plan['student'];
+                $targetSem = !empty($plan['semester']) && in_array($plan['semester'], AcademicService::SEMESTERS, true)
+                    ? $plan['semester']
+                    : $activeSemester;
                 $weeksLabel = implode(', ', array_map(function ($w) {
                     return 'Mg ' . $w;
                 }, $plan['weeks']));
-                $desc = substr("{$prefix}Iuran Kas: {$st->name} ({$weeksLabel} Bln {$plan['month']}/{$plan['year']} - {$activeSemester})", 0, 255);
+                $desc = substr("{$prefix}Iuran Kas: {$st->name} ({$weeksLabel} Bln {$plan['month']}/{$plan['year']} - {$targetSem})", 0, 255);
                 $txDate = !empty($plan['date']) && $this->isDateWithinAllowedRange($plan['date'])
                     ? $plan['date']
                     : Carbon::today()->format('Y-m-d');
@@ -934,8 +978,9 @@ class ChatbotDocumentCrudService
                     'amount' => $plan['amount'],
                     'date' => $txDate,
                     'description' => $desc,
-                    'semester' => $activeSemester,
-                    'tahun_ajaran' => AcademicService::getTahunAjaran($activeSemester),
+                    'semester' => $targetSem,
+                    'tahun_ajaran' => AcademicService::getTahunAjaran($targetSem),
+                    'proof_image' => $promotedPath,
                 ]);
 
                 foreach ($plan['weeks'] as $wk) {
@@ -945,7 +990,7 @@ class ChatbotDocumentCrudService
                             'week_number' => $wk,
                             'month' => $plan['month'],
                             'year' => $plan['year'],
-                            'semester' => $activeSemester,
+                            'semester' => $targetSem,
                         ],
                         [
                             'kas_transaction_id' => $tx->id,
@@ -966,14 +1011,18 @@ class ChatbotDocumentCrudService
 
             // 2. Record non-dues pemasukan then pengeluaran.
             foreach (array_merge($inflowTxs, $outflowTxs) as $item) {
+                $targetSem = !empty($item['semester']) && in_array($item['semester'], AcademicService::SEMESTERS, true)
+                    ? $item['semester']
+                    : $activeSemester;
                 $tx = KasTransaction::create([
                     'user_id' => $user->id,
                     'type' => $item['type'],
                     'amount' => $item['amount'],
                     'date' => $item['date'],
                     'description' => $item['description'],
-                    'semester' => $activeSemester,
-                    'tahun_ajaran' => AcademicService::getTahunAjaran($activeSemester),
+                    'semester' => $targetSem,
+                    'tahun_ajaran' => AcademicService::getTahunAjaran($targetSem),
+                    'proof_image' => $promotedPath,
                 ]);
                 $txCreatedIds[] = $tx->id;
                 if ($item['type'] === 'pemasukan') {
@@ -1024,7 +1073,7 @@ class ChatbotDocumentCrudService
             );
         }
 
-        $newSaldo = $this->getSemesterBalance($activeSemester);
+        $newSaldoAll = $this->getAllSemestersBalance();
         $summaryLines = [];
         if (!empty($duesRecorded)) {
             $summaryLines[] = '- Iuran Mahasiswa: **' . count($uniqueStudents) . ' mahasiswa** (' . count($duesRecorded)
@@ -1036,12 +1085,12 @@ class ChatbotDocumentCrudService
         if ($totalOutTxAmount > 0) {
             $summaryLines[] = '- Pengeluaran Kas: **' . count($outflowTxs) . ' transaksi** (**Rp ' . number_format($totalOutTxAmount, 0, ',', '.') . '**)';
         }
-        $summaryLines[] = '- Saldo Kas Aktif (' . $activeSemester . '): **Rp ' . number_format($newSaldo, 0, ',', '.') . '**';
+        $summaryLines[] = '- Saldo Total Kas Kelas: **Rp ' . number_format($newSaldoAll, 0, ',', '.') . '**';
 
         return [
             'success' => true,
             'action_executed' => true,
-            'promoted_image' => false,
+            'promoted_image' => (bool) $promotedPath,
             'created_count' => count($duesRecorded) + count($txCreatedIds),
             'reply' => "Impor Buku Kas dari **{$draft['original_name']}** berhasil disimpan oleh Bendahara ({$user->name}).\n"
                 . implode("\n", $summaryLines),
@@ -1087,11 +1136,14 @@ class ChatbotDocumentCrudService
                 foreach ($row['periods'] as $period) {
                     $month = (int) ($period['month'] ?? now()->month);
                     $year = (int) ($period['year'] ?? now()->year);
+                    $periodSem = !empty($period['semester']) && in_array($period['semester'], AcademicService::SEMESTERS, true)
+                        ? $period['semester']
+                        : $activeSemester;
                     $rawWeeks = $this->normalizeWeeksInput($period['weeks'] ?? []);
                     if (empty($rawWeeks)) {
                         continue;
                     }
-                    $alreadyPaid = $this->getPaidWeeksForStudent($student->id, $activeSemester, $month, $year);
+                    $alreadyPaid = $this->getPaidWeeksForStudent($student->id, $periodSem, $month, $year);
                     $weeksToPay = array_values(array_diff($rawWeeks, $alreadyPaid));
                     sort($weeksToPay);
                     if (empty($weeksToPay)) {
@@ -1103,6 +1155,7 @@ class ChatbotDocumentCrudService
                         'weeks' => $weeksToPay,
                         'month' => $month,
                         'year' => $year,
+                        'semester' => $periodSem,
                         'date' => $periodDate,
                         'amount' => count($weeksToPay) * $rate,
                     ];
@@ -1124,6 +1177,7 @@ class ChatbotDocumentCrudService
                 'weeks' => $weeksToPay,
                 'month' => $month,
                 'year' => $year,
+                'semester' => $activeSemester,
                 'date' => null,
                 'amount' => count($weeksToPay) * $rate,
             ];
@@ -1707,7 +1761,7 @@ class ChatbotDocumentCrudService
                 $student = $this->findStudentByQuery($rawName, $allUsers);
             }
 
-            // Group column payments by (year, month).
+            // Group column payments by (year, month) and map each date to its appropriate semester.
             $groupedPeriods = [];
             foreach ($payments as $p) {
                 $mo = (int) ($p['month'] ?? 0);
@@ -1716,13 +1770,16 @@ class ChatbotDocumentCrudService
                 if ($mo < 1 || $mo > 12 || $yr < AcademicService::TAHUN_AWAL || $yr > AcademicService::TAHUN_AKHIR || $wk < 1 || $wk > 4) {
                     continue;
                 }
-                $key = sprintf('%04d-%02d', $yr, $mo);
+                $pDate = (string) ($p['date'] ?? sprintf('%04d-%02d-%02d', $yr, $mo, min(28, ($wk * 7) - 3)));
+                $pSemester = $this->resolveSemesterForDate($pDate, $activeSemester);
+                $key = $pSemester . '|' . sprintf('%04d-%02d', $yr, $mo);
                 if (!isset($groupedPeriods[$key])) {
                     $groupedPeriods[$key] = [
+                        'semester' => $pSemester,
                         'month' => $mo,
                         'year' => $yr,
                         'weeks' => [],
-                        'date' => (string) ($p['date'] ?? ''),
+                        'date' => $pDate,
                     ];
                 }
                 if (!in_array($wk, $groupedPeriods[$key]['weeks'], true)) {
@@ -1740,17 +1797,19 @@ class ChatbotDocumentCrudService
                 sort($gp['weeks']);
                 $totalRawWeeks += count($gp['weeks']);
                 $alreadyPaid = $student
-                    ? $this->getPaidWeeksForStudent($student->id, $activeSemester, $gp['month'], $gp['year'])
+                    ? $this->getPaidWeeksForStudent($student->id, $gp['semester'], $gp['month'], $gp['year'])
                     : [];
                 $newWeeks = array_values(array_diff($gp['weeks'], $alreadyPaid));
                 sort($newWeeks);
                 $totalNewWeeks += count($newWeeks);
 
                 $mLabel = ($shortMonths[$gp['month']] ?? ('Bln ' . $gp['month'])) . ' ' . substr((string) $gp['year'], 2);
+                $semTag = $gp['semester'] !== $activeSemester ? (' [' . str_replace('Semester ', 'S', $gp['semester']) . ']') : '';
                 $weeksDisplay = !empty($newWeeks) ? $newWeeks : $gp['weeks'];
-                $summaryParts[] = $mLabel . ' (Mg ' . implode(',', $weeksDisplay) . ')';
+                $summaryParts[] = $mLabel . $semTag . ' (Mg ' . implode(',', $weeksDisplay) . ')';
 
                 $periodList[] = [
+                    'semester' => $gp['semester'],
                     'month' => $gp['month'],
                     'year' => $gp['year'],
                     'weeks' => $gp['weeks'],
@@ -1884,14 +1943,23 @@ class ChatbotDocumentCrudService
         $duesPayload = $this->preparePivotDuesPayload($ledgerAnalysis['dues_block'], $activeSemester, $duesRate);
         $duesReadyAmount = (int) ($duesPayload['stats']['total_amount'] ?? 0);
 
-        // Evaluate cash transactions using balance after selected dues inflows so historical sheets do not falsely error.
-        $projectedBalance = $currentBalance + $duesReadyAmount;
+        // Evaluate cash transactions using total available balance + selected dues inflows so historical multi-semester sheets work cleanly.
+        $projectedBalance = max(0.0, $this->getAllSemestersBalance()) + $duesReadyAmount;
         $txRawRows = $ledgerAnalysis['transactions'] ?? [];
         $txRows = [];
         $txReady = 0;
         $txDefaultChecked = 0;
         $txError = 0;
         $txSkip = 0;
+        $semestersTouched = [];
+
+        foreach ($duesPayload['rows'] ?? [] as $dr) {
+            foreach ($dr['periods'] ?? [] as $per) {
+                if (!empty($per['semester'])) {
+                    $semestersTouched[$per['semester']] = true;
+                }
+            }
+        }
 
         // Apply pemasukan first to simulated balance check before validating pengeluaran.
         foreach ($txRawRows as $tx) {
@@ -1904,6 +1972,8 @@ class ChatbotDocumentCrudService
             $type = ($row['type'] ?? '') === 'pemasukan' ? 'pemasukan' : 'pengeluaran';
             $amount = $this->parseAmount($row['amount'] ?? 0);
             $date = $this->parseDateString((string) ($row['date'] ?? '')) ?: date('Y-m-d');
+            $rowSemester = $this->resolveSemesterForDate($date, $activeSemester);
+            $semestersTouched[$rowSemester] = true;
             $desc = substr(trim((string) ($row['description'] ?? '')), 0, 200);
             $defaultChecked = array_key_exists('default_checked', $row) ? (bool) $row['default_checked'] : true;
             $optionalReason = $row['optional_reason'] ?? null;
@@ -1917,6 +1987,7 @@ class ChatbotDocumentCrudService
                     'type' => $type,
                     'amount' => (int) round($amount),
                     'date' => $date,
+                    'semester' => $rowSemester,
                     'description' => $desc !== '' ? $desc : '(Tanpa keterangan)',
                     'default_checked' => false,
                 ];
@@ -1932,6 +2003,7 @@ class ChatbotDocumentCrudService
                     'type' => $type,
                     'amount' => (int) round($amount),
                     'date' => $date,
+                    'semester' => $rowSemester,
                     'description' => $desc,
                     'default_checked' => false,
                 ];
@@ -1947,6 +2019,7 @@ class ChatbotDocumentCrudService
                     'type' => $type,
                     'amount' => (int) round($amount),
                     'date' => $date,
+                    'semester' => $rowSemester,
                     'description' => $desc,
                     'default_checked' => false,
                 ];
@@ -1969,6 +2042,7 @@ class ChatbotDocumentCrudService
                 'type' => $type,
                 'amount' => (int) round($amount),
                 'date' => $date,
+                'semester' => $rowSemester,
                 'description' => $desc,
                 'default_checked' => $defaultChecked,
             ];
@@ -1984,6 +2058,7 @@ class ChatbotDocumentCrudService
                 'type' => 'saldo',
                 'amount' => (int) round((float) ($recap['saldo'] ?? 0)),
                 'date' => (string) ($recap['date'] ?? ''),
+                'semester' => $activeSemester,
                 'description' => (string) ($recap['description'] ?? 'Saldo rekap'),
                 'default_checked' => false,
             ];
@@ -1992,6 +2067,12 @@ class ChatbotDocumentCrudService
         $duesStats = $duesPayload['stats'];
         $combinedReady = (int) ($duesStats['ready'] ?? 0) + $txDefaultChecked;
         $warnings = $duesPayload['warnings'] ?? [];
+        if (count($semestersTouched) > 1) {
+            $semList = array_keys($semestersTouched);
+            sort($semList);
+            $warnings[] = 'Terdeteksi data lintas semester (' . implode(' & ', $semList)
+                . '). Periode sebelum Juni 2026 dipetakan otomatis ke semester sebelumnya agar arsip tidak tercampur.';
+        }
 
         return [
             'kind' => 'batch_combined_kas',
@@ -2712,6 +2793,208 @@ class ChatbotDocumentCrudService
         $in = (float) KasTransaction::where('semester', $semester)->where('type', 'pemasukan')->sum('amount');
         $out = (float) KasTransaction::where('semester', $semester)->where('type', 'pengeluaran')->sum('amount');
         return $in - $out;
+    }
+
+    private function getAllSemestersBalance(): float
+    {
+        $in = (float) KasTransaction::where('type', 'pemasukan')->sum('amount');
+        $out = (float) KasTransaction::where('type', 'pengeluaran')->sum('amount');
+        return $in - $out;
+    }
+
+    /**
+     * Map historical dates to the matching academic semester so 2025 records do not mix into Semester 5 (June 2026+).
+     */
+    private function resolveSemesterForDate(?string $isoDate, string $activeSemester): string
+    {
+        if (!$isoDate || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $isoDate)) {
+            return $activeSemester;
+        }
+
+        $activeNum = AcademicService::parseSemesterNumber($activeSemester);
+        if ($activeNum === 5) {
+            if ($isoDate >= '2026-06-01') {
+                return 'Semester 5';
+            }
+            if ($isoDate >= '2025-09-01') {
+                return 'Semester 4';
+            }
+            if ($isoDate >= '2025-02-01') {
+                return 'Semester 2';
+            }
+            return 'Semester 1';
+        }
+
+        $year = (int) substr($isoDate, 0, 4);
+        $currentYear = (int) date('Y');
+        if ($activeNum >= 2 && $year < $currentYear) {
+            return 'Semester ' . ($activeNum - 1);
+        }
+
+        return $activeSemester;
+    }
+
+    private function visionRowsUseDateMatrix(array $rows): bool
+    {
+        foreach ($rows as $r) {
+            if (is_array($r) && !empty($r['dates']) && is_array($r['dates'])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Normalize Vision JSON output for buku_kas_gabungan or date-column daftar_iuran into the unified ledger format.
+     */
+    private function buildVisionLedgerAnalysis(array $rows, array $visionTransactions, int $duesRate): array
+    {
+        $footerNames = ['total', 'all', 'jumlah', 'subtotal', 'grand_total', 'saldo', 'pengeluaran', 'pemasukan'];
+        $students = [];
+        $allDateCols = [];
+        $matrixTotal = 0;
+
+        foreach (array_slice($rows, 0, self::MAX_BATCH_ITEMS) as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $name = trim((string) ($row['name'] ?? ''));
+            $normName = trim((string) preg_replace('/[^a-z0-9]+/i', '_', strtolower($name)), '_');
+            if ($name === '' || in_array($normName, $footerNames, true)) {
+                continue;
+            }
+
+            $npm = trim((string) ($row['npm'] ?? ''));
+            $payments = [];
+            $rawDates = is_array($row['dates'] ?? null) ? $row['dates'] : [];
+
+            foreach ($rawDates as $dStr) {
+                $parsed = $this->ledgerAnalyzer->parseFlexibleDate((string) $dStr, false);
+                if ($parsed === null) {
+                    continue;
+                }
+                $allDateCols[$parsed['date']] = $parsed;
+                $payments[] = [
+                    'date' => $parsed['date'],
+                    'month' => (int) $parsed['month'],
+                    'year' => (int) $parsed['year'],
+                    'week' => (int) $parsed['week'],
+                    'amount' => $duesRate,
+                    'raw_header' => (string) $dStr,
+                ];
+            }
+
+            // Fallback if Vision emitted weeks + month/year instead of dates array.
+            if (empty($payments) && !empty($row['weeks'])) {
+                $weeks = $this->normalizeWeeksInput($row['weeks']);
+                $mo = (int) ($row['month'] ?? now()->month);
+                $yr = (int) ($row['year'] ?? now()->year);
+                foreach ($weeks as $wk) {
+                    $day = min(28, max(1, ($wk * 7) - 3));
+                    $iso = sprintf('%04d-%02d-%02d', $yr, $mo, $day);
+                    $allDateCols[$iso] = ['date' => $iso, 'year' => $yr, 'month' => $mo, 'week' => $wk, 'raw' => $iso];
+                    $payments[] = [
+                        'date' => $iso,
+                        'month' => $mo,
+                        'year' => $yr,
+                        'week' => $wk,
+                        'amount' => $duesRate,
+                        'raw_header' => $iso,
+                    ];
+                }
+            }
+
+            $studentTotal = count($payments) * $duesRate;
+            $matrixTotal += $studentTotal;
+            $students[] = [
+                'name' => $name,
+                'npm' => $npm,
+                'payments' => $payments,
+                'total_amount' => $studentTotal,
+            ];
+        }
+
+        $hasPivotDues = !empty($students);
+        $mergedTx = [];
+        $dedupCount = 0;
+        $notes = [];
+
+        foreach (array_slice($visionTransactions, 0, self::MAX_BATCH_ITEMS) as $tx) {
+            if (!is_array($tx)) {
+                continue;
+            }
+            $rawType = strtolower(trim((string) ($tx['type'] ?? 'pengeluaran')));
+            $type = in_array($rawType, ['pemasukan', 'masuk', 'in', 'debit', 'income'], true) ? 'pemasukan' : 'pengeluaran';
+            $amt = $this->parseAmount($tx['amount'] ?? 0);
+            if ($amt > 0 && $amt < 1000) {
+                // Defensive thousands shorthand normalization if Vision omitted the x1000 scale on a mini-table.
+                $amt *= 1000;
+            }
+            if ($amt < 500) {
+                continue;
+            }
+
+            $parsedDate = $this->ledgerAnalyzer->parseFlexibleDate((string) ($tx['date'] ?? ''), false);
+            $dateIso = $parsedDate ? $parsedDate['date'] : date('Y-m-d');
+            $desc = substr(trim((string) ($tx['description'] ?? '')), 0, 200);
+            if ($desc === '') {
+                $desc = $type === 'pengeluaran' ? 'Pengeluaran kas' : 'Pemasukan kas';
+            }
+
+            $matchedIdx = null;
+            foreach ($mergedTx as $idx => $existing) {
+                if (
+                    $existing['date'] === $dateIso
+                    && $existing['type'] === $type
+                    && (int) round($existing['amount']) === (int) round($amt)
+                ) {
+                    $matchedIdx = $idx;
+                    break;
+                }
+            }
+
+            if ($matchedIdx !== null) {
+                $dedupCount++;
+                if (stripos($mergedTx[$matchedIdx]['description'], $desc) === false && stripos($desc, $mergedTx[$matchedIdx]['description']) === false) {
+                    $mergedTx[$matchedIdx]['description'] = substr($mergedTx[$matchedIdx]['description'] . ' / ' . $desc, 0, 180);
+                }
+                continue;
+            }
+
+            $normDesc = trim((string) preg_replace('/[^a-z0-9]+/i', '_', strtolower($desc)), '_');
+            $isGenericDuesInflow = $hasPivotDues
+                && $type === 'pemasukan'
+                && (!empty($tx['is_dues_summary']) || in_array($normDesc, ['kas', 'uang_kas', 'iuran', 'iuran_kas', 'kas_kelas', 'all'], true));
+
+            $mergedTx[] = [
+                'type' => $type,
+                'amount' => (int) round($amt),
+                'date' => $dateIso,
+                'description' => $desc,
+                'default_checked' => !$isGenericDuesInflow,
+                'optional_reason' => $isGenericDuesInflow
+                    ? 'Opsional: kemungkinan sudah tercakup di matriks iuran atas (centang jika pemasukan terpisah)'
+                    : null,
+            ];
+        }
+
+        if ($dedupCount > 0) {
+            $notes[] = "{$dedupCount} transaksi identik antar sub-tabel otomatis digabung agar tidak tercatat ganda.";
+        }
+
+        return [
+            'has_pivot_dues' => $hasPivotDues,
+            'has_transactions' => !empty($mergedTx),
+            'dues_block' => $hasPivotDues ? [
+                'date_columns' => array_values($allDateCols),
+                'students' => $students,
+                'matrix_total_amount' => $matrixTotal,
+            ] : null,
+            'transactions' => $mergedTx,
+            'skipped_recap_rows' => [],
+            'reported_balance' => null,
+            'notes' => $notes,
+        ];
     }
 
     private function parseAmount($raw): float

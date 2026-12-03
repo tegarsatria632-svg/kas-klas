@@ -140,14 +140,18 @@ class InputSecurityService
         }
 
         $patterns = [
-            '/\b(?:Google\s+)?Gemini(?:\s+Vision)?(?:\s+Lens)?(?:\s+[\d\.]+(?:-[a-z0-9\-]+)?)?\b/i',
+            '/\b(?:Google\s+)?Gemini(?:\s+Vision)?(?:\s+Lens)?(?:\s+[\d\.]+(?:[\s\-]+(?:Flash|Lite|Pro|Preview|Latest|[a-z0-9\-]+))*)?\b/i',
             '/\bGoogle\s+Lens\b/i',
-            '/\b(?:Groq|OpenRouter)(?:\s+(?:AI|API|Backup))?\b/i',
+            '/\b(?:Groq|OpenRouter)(?:\s+(?:AI|API|Backup|Free))?\b/i',
             '/\b(?:openai\/)?gpt-[a-z0-9\.\-]+\b/i',
-            '/\b(?:meta-llama\/)?llama[\-\s]?[\d\.]+(?:[a-z0-9\.\-]*)?\b/i',
-            '/\b(?:qwen\/)?qwen[\-\s]?[\d\.]+(?:[a-z0-9\.\-]*)?\b/i',
-            '/\b(?:google\/)?gemma[\-\s]?[\d\.]+(?:[a-z0-9\.\-]*)?\b/i',
-            '/\b(?:OpenAI|ChatGPT|Anthropic|DeepSeek)\b/i',
+            '/\b(?:meta-llama\/)?llama(?:[\-\s]?[\d\.]+(?:[a-z0-9\.\-]*)?)?\b/i',
+            '/\b(?:qwen\/)?qwen(?:[\-\s]?[\d\.]+(?:[a-z0-9\.\-]*)?)?\b/i',
+            '/\b(?:google\/)?gemma(?:[\-\s]?[\d\.]+(?:[a-z0-9\.\-]*)?)?\b/i',
+            '/\b(?:nvidia\/)?nemotron(?:[\-\s]?[\d\.]+(?:[a-z0-9\.\-]*)?)?\b/i',
+            '/\b(?:baidu\/)?ernie(?:[\-\s]?[\d\.]+(?:[a-z0-9\.\-]*)?)?\b/i',
+            '/\b(?:particle-ai\/)?particle[\-\s]?[\d\.]+(?:[a-z0-9\.\-]*)?\b/i',
+            '/\ballam[\-\s]?[\d\.]+(?:[a-z0-9\.\-]*)?\b/i',
+            '/\b(?:OpenAI|ChatGPT|Anthropic|DeepSeek|NVIDIA|Baidu)\b/i',
             '/\bClaude(?:\s+[\d\.]+(?:\s+(?:Sonnet|Opus|Haiku))?)?\b/i',
         ];
 
