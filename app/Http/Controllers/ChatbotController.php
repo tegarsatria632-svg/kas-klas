@@ -9,6 +9,7 @@ use App\Models\AuditLog;
 use App\Services\AcademicService;
 use App\Services\AiFailoverPoolService;
 use App\Services\ChatbotSecurityGuardService;
+use App\Services\DatabaseBackupService;
 use App\Services\DataSyncService;
 use App\Services\InputSecurityService;
 use Illuminate\Http\Request;
@@ -687,16 +688,91 @@ class ChatbotController extends Controller
             ];
         }
 
-        // Deteksi Permintaan Lihat Backup / Transaksi Kas Terhapus (Bendahara dapat lihat daftar + ID pulihkan; role lain tetap bisa membaca log penghapusan secara transparan lewat konteks real-time)
-        $isExplicitBackupCmd = (
-            preg_match('/(?:daftar|lihat|tampilkan|cek)\s+(?:backup|sampah|trash|transaksi\s+(?:ter)?hapus)/i', $msg) ||
-            preg_match('/\bbackup\s*(?:kas|transaksi|terhapus)\b/i', $msg) ||
-            preg_match('/(?:transaksi|kas)\s*(?:yang\s+)?(?:sudah\s+|pernah\s+)?(?:dihapus|terhapus)/i', $msg)
-        ) && !preg_match('/^(?:tolong\s+|coba\s+)?(?:pulihkan|pulih|restore|kembalikan)\b/i', $msg);
+        // Deteksi Permintaan Unduh Backup Database (.json) Berbasis Hak Akses Peran
+        $backupReply = $this->resolveDatabaseBackupRequest($msg, $user, $liveUserRole, $bendaharaName, $ketuaName, $adminName);
+        if ($backupReply !== null) {
+            return $backupReply;
+        }
 
-        if ($isExplicitBackupCmd && $user->role === 'bendahara') {
+        // Deteksi Permintaan Lihat Daftar Akun Terhapus (Soft Delete, khusus Super Admin & Ketua Kelas)
+        $isExplicitAccountTrashCmd = (
+            preg_match('/(?:daftar|lihat|tampilkan|cek)\s+(?:backup\s+|sampah\s+|trash\s+)?(?:akun|pengguna|user|mahasiswa)\s*(?:yang\s+)?(?:sudah\s+|pernah\s+)?(?:terhapus|dihapus)\b/i', $msg) ||
+            preg_match('/\b(?:sampah|trash)\s+(?:akun|pengguna|user|mahasiswa)\b/i', $msg) ||
+            preg_match('/\b(?:akun|pengguna|user|mahasiswa)\s+(?:yang\s+)?(?:sudah\s+|pernah\s+)?(?:dihapus|terhapus)\b/i', $msg)
+        ) && !preg_match('/^(?:tolong\s+|coba\s+)?(?:pulihkan|pulih|restore|kembalikan)\b/i', $msg)
+          && !preg_match('/^(?:apakah|adakah|siapa|kapan|kenapa|mengapa|bagaimana|gimana)\b/i', $msg);
+
+        if ($isExplicitAccountTrashCmd) {
+            if (in_array($liveUserRole, ['admin', 'ketua'], true)) {
+                return [
+                    'reply' => $this->listDeletedUsers($user),
+                    'is_confirmation' => false,
+                ];
+            }
+            AuditLog::record(
+                'chatbot_crud_ilegal_diblokir',
+                "Percobaan melihat daftar backup akun terhapus oleh {$userRoleLabel} {$user->name} ({$user->npm}) ditolak oleh RBAC",
+                $user,
+                'chatbot',
+                ['action' => 'lihat_akun_terhapus', 'actual_role' => $liveUserRole]
+            );
             return [
-                'reply' => $this->listDeletedTransactions($user),
+                'reply' => "🛡️ **Akses Ditolak**: Daftar backup & pemulihan akun terhapus (*Soft Delete*) hanya berhak diakses oleh **Super Admin ({$adminName})** atau **Ketua Kelas ({$ketuaName})**.",
+                'is_confirmation' => false,
+            ];
+        }
+
+        // Deteksi Permintaan Lihat Backup / Transaksi Kas Terhapus (Khusus Bendahara untuk transaksi; Admin/Ketua untuk akun pada perintah 'lihat backup' umum)
+        $isExplicitKasTrashCmd = (
+            preg_match('/(?:daftar|lihat|tampilkan|cek)\s+(?:backup\s+|sampah\s+|trash\s+)?(?:transaksi|kas|iuran)\s*(?:yang\s+)?(?:sudah\s+|pernah\s+)?(?:terhapus|dihapus)\b/i', $msg) ||
+            preg_match('/\b(?:sampah|trash)\s+(?:transaksi|kas|iuran)\b/i', $msg) ||
+            preg_match('/\b(?:transaksi|kas)\s+(?:yang\s+)?(?:sudah\s+|pernah\s+)?(?:dihapus|terhapus)\b/i', $msg)
+        ) && !preg_match('/^(?:tolong\s+|coba\s+)?(?:pulihkan|pulih|restore|kembalikan)\b/i', $msg)
+          && !preg_match('/^(?:apakah|adakah|siapa|kapan|kenapa|mengapa|bagaimana|gimana)\b/i', $msg);
+
+        if ($isExplicitKasTrashCmd) {
+            if ($liveUserRole === 'bendahara') {
+                return [
+                    'reply' => $this->listDeletedTransactions($user),
+                    'is_confirmation' => false,
+                ];
+            }
+            AuditLog::record(
+                'chatbot_crud_ilegal_diblokir',
+                "Percobaan melihat daftar backup transaksi kas terhapus oleh {$userRoleLabel} {$user->name} ({$user->npm}) ditolak oleh RBAC",
+                $user,
+                'chatbot',
+                ['action' => 'lihat_transaksi_terhapus', 'actual_role' => $liveUserRole]
+            );
+            return [
+                'reply' => "🛡️ **Akses Ditolak**: Daftar backup & pemulihan transaksi kas terhapus (*Soft Delete*) hanya berhak diakses oleh **Bendahara Kelas ({$bendaharaName})**.",
+                'is_confirmation' => false,
+            ];
+        }
+
+        $isGenericBackupListCmd = preg_match('/^(?:tolong\s+|coba\s+)?(?:daftar|lihat|tampilkan|cek)\s+(?:backup|sampah|trash)(?:\s+(?:terhapus|data))?$/i', $msg);
+        if ($isGenericBackupListCmd) {
+            if ($liveUserRole === 'bendahara') {
+                return [
+                    'reply' => $this->listDeletedTransactions($user),
+                    'is_confirmation' => false,
+                ];
+            }
+            if (in_array($liveUserRole, ['admin', 'ketua'], true)) {
+                return [
+                    'reply' => $this->listDeletedUsers($user),
+                    'is_confirmation' => false,
+                ];
+            }
+            AuditLog::record(
+                'chatbot_crud_ilegal_diblokir',
+                "Percobaan melihat daftar backup oleh Mahasiswa {$user->name} ({$user->npm}) ditolak oleh RBAC",
+                $user,
+                'chatbot',
+                ['action' => 'lihat_backup', 'actual_role' => $liveUserRole]
+            );
+            return [
+                'reply' => "🛡️ **Akses Ditolak**: Fitur backup database dan pemulihan data terhapus (*Soft Delete*) hanya tersedia bagi pengurus berwenang sesuai peran (**Super Admin / Ketua Kelas** untuk akun, **Bendahara Kelas** untuk kas).",
                 'is_confirmation' => false,
             ];
         }
@@ -869,20 +945,21 @@ class ChatbotController extends Controller
             return $this->handleActionWithConfirmation($parsedAction, $user, $bendaharaName, $ketuaName, $adminName, $userRoleLabel, $message);
         }
 
-        if (preg_match('/^(?:tolong\s+|coba\s+)?(?:hapus|delete)\s+(?:data\s+)?(?:akun|pengguna|user)$/i', $msg)) {
+        if (preg_match('/^(?:tolong\s+|coba\s+)?(?:hapus|delete)\s+(?:data\s+)?(?:akun|pengguna|user|mahasiswa)(?:\s+(?:id\s*)?(.+))?$/i', $message, $mDelAcc)) {
+            $delTarget = trim((string) ($mDelAcc[1] ?? ''));
             $parsedAction = [
                 'action' => 'hapus_akun',
-                'target_user' => null,
+                'target_user' => $delTarget !== '' ? $delTarget : null,
             ];
             return $this->handleActionWithConfirmation($parsedAction, $user, $bendaharaName, $ketuaName, $adminName, $userRoleLabel, $message);
         }
 
-        // D. Deteksi Perintah Hapus Transaksi Kas Tanpa ID (contoh: "hapus transaksi", "hapus kas", "hapus catatan kas")
-        if (preg_match('/^(?:tolong\s+|coba\s+)?(?:hapus|delete|hilangkan)\s+(?:data\s+)?(?:transaksi|kas|catatan kas|mutasi)(?:\s+kas)?$/i', $msg) ||
-            preg_match('/^(?:tolong\s+|coba\s+)?(?:hapus|delete|hilangkan)\s+transaksi\s*$/i', $msg)) {
+        // D. Deteksi Perintah Hapus Transaksi Kas (dengan atau tanpa ID, contoh: "hapus transaksi #12", "hapus transaksi")
+        if (preg_match('/^(?:tolong\s+|coba\s+)?(?:hapus|delete|hilangkan)\s+(?:data\s+)?(?:transaksi|kas|catatan\s+kas|mutasi)(?:\s+kas)?(?:\s+(?:id\s*)?#?(\d+))?$/i', $msg, $mDelTx)) {
+            $delTxId = !empty($mDelTx[1]) ? (int) $mDelTx[1] : null;
             $parsedAction = [
                 'action' => 'hapus_transaksi',
-                'id' => null,
+                'id' => $delTxId,
             ];
             return $this->handleActionWithConfirmation($parsedAction, $user, $bendaharaName, $ketuaName, $adminName, $userRoleLabel, $message);
         }
@@ -939,6 +1016,16 @@ class ChatbotController extends Controller
             $parsedAction = [
                 'action' => 'pulihkan_transaksi',
                 'id' => $restoreId,
+            ];
+            return $this->handleActionWithConfirmation($parsedAction, $user, $bendaharaName, $ketuaName, $adminName, $userRoleLabel, $message);
+        }
+
+        // I. Deteksi Pulihkan / Restore Akun Pengguna Terhapus (contoh: "pulihkan akun #5", "pulihkan akun Budi", "restore akun 6624600022")
+        if (preg_match('/^(?:tolong\s+|coba\s+)?(?:pulihkan|pulih|restore|kembalikan)\s+(?:data\s+)?(?:akun|pengguna|user|mahasiswa|anggota)(?:\s+(?:id\s*)?(.+))?$/i', $message, $mRestoreAcc)) {
+            $targetRestore = trim((string) ($mRestoreAcc[1] ?? ''));
+            $parsedAction = [
+                'action' => 'pulihkan_akun',
+                'target_user' => $targetRestore !== '' ? $targetRestore : null,
             ];
             return $this->handleActionWithConfirmation($parsedAction, $user, $bendaharaName, $ketuaName, $adminName, $userRoleLabel, $message);
         }
@@ -1138,6 +1225,7 @@ class ChatbotController extends Controller
             'edit_akun',
             'reset_password',
             'hapus_akun',
+            'pulihkan_akun',
             'ubah_semester',
         ];
 
@@ -1175,7 +1263,7 @@ class ChatbotController extends Controller
                     'chatbot',
                     ['action' => $action, 'actual_role' => $userRole]
                 );
-                return "❌ **Akses Ditolak**: Anda login sebagai **{$liveRoleLabel}**. Pengelolaan akun pengguna (tambah/edit/reset sandi/ubah role/hapus) dan semester kelas **hanya berhak dilakukan oleh Super Admin ({$adminName}) atau Ketua Kelas ({$ketuaName})**.";
+                return "❌ **Akses Ditolak**: Anda login sebagai **{$liveRoleLabel}**. Pengelolaan akun pengguna (tambah/edit/reset sandi/ubah role/hapus/pulihkan akun) dan semester kelas **hanya berhak dilakukan oleh Super Admin ({$adminName}) atau Ketua Kelas ({$ketuaName})**.";
             }
             return null;
         }
@@ -1790,6 +1878,10 @@ class ChatbotController extends Controller
                 if (strlen($npm) < 3 || strlen($npm) > 30 || preg_match('/\s/', $npm)) {
                     return "❌ **Validasi Gagal**: NPM harus 3–30 karakter tanpa spasi (Anda memasukkan: `{$npm}`).";
                 }
+                $trashedByNpm = User::onlyTrashed()->where('npm', $npm)->first();
+                if ($trashedByNpm) {
+                    return "❌ **Validasi Gagal**: NPM **{$npm}** sebelumnya milik akun **{$trashedByNpm->name}** yang sedang berada di daftar terhapus (*Soft Delete*). Ketik **`pulihkan akun {$trashedByNpm->npm}`** untuk mengembalikannya.";
+                }
                 if (User::where('npm', $npm)->exists()) {
                     return "❌ **Validasi Gagal**: Akun dengan NPM **{$npm}** sudah terdaftar di sistem.";
                 }
@@ -2050,17 +2142,50 @@ class ChatbotController extends Controller
                 }
 
                 $duesCount = DuesPayment::where('user_id', $target->id)->count();
-                $duesWarn = $duesCount > 0 ? "\n• **Catatan Iuran**: {$duesCount} riwayat iuran mahasiswa ini juga akan dihapus." : "";
+                $duesNote = $duesCount > 0 ? "\n• **Riwayat Keuangan**: {$duesCount} catatan iuran & riwayat kas historis tetap aman terjaga." : "";
                 $actionData['target_user_id'] = $target->id;
                 $actionData['target_user'] = $target->npm;
 
-                $confirmationMsg = "⚠️ **Konfirmasi Penghapusan Akun Pengguna**\n\n"
-                    . "Apakah Anda yakin ingin menghapus akun pengguna berikut secara permanen?\n"
+                $confirmationMsg = "⚠️ **Konfirmasi Penghapusan Akun Pengguna (Soft Delete)**\n\n"
+                    . "Apakah Anda yakin ingin menghapus akun pengguna berikut? Data akan disimpan sebagai *Soft Delete* dan dapat dipulihkan kembali lewat Chatbot.\n"
                     . "• **Nama**: {$target->name}\n"
                     . "• **NPM**: {$target->npm}\n"
-                    . "• **Peran**: " . $this->getRoleLabel($target->role) . "{$duesWarn}\n"
+                    . "• **Peran**: " . $this->getRoleLabel($target->role) . "{$duesNote}\n"
                     . "• **Otoritas**: {$userRoleLabel} ({$user->name})\n\n"
                     . "Ketik **Ya** atau **Konfirmasi** untuk menghapus akun ini, atau ketik **Batal** untuk membatalkan.";
+                break;
+
+            case 'pulihkan_akun':
+                $targetQuery = trim((string) ($actionData['target_user'] ?? ''));
+                $trashedUser = $targetQuery !== '' ? $this->findTrashedUserByQuery($targetQuery) : null;
+
+                if (!$trashedUser) {
+                    $headerMsg = $targetQuery !== ''
+                        ? "⚠️ Akun terhapus dengan kata kunci **{$targetQuery}** tidak ditemukan di daftar backup.\n\n"
+                        : "Untuk memulihkan akun pengguna yang sudah dihapus, mohon cantumkan **ID Akun, Nama, atau NPM**.\n\n";
+                    return $headerMsg . $this->listDeletedUsers($user);
+                }
+
+                $relatedKasCount = KasTransaction::withTrashed()->where('user_id', $trashedUser->id)->count();
+                $relatedDuesCount = DuesPayment::withTrashed()->where('user_id', $trashedUser->id)->count();
+                $historyNote = ($relatedKasCount > 0 || $relatedDuesCount > 0)
+                    ? "\n• **Relasi Historis Terjaga**: {$relatedKasCount} catatan kas & {$relatedDuesCount} riwayat iuran."
+                    : "";
+                $deletedAtStr = $trashedUser->deleted_at ? $trashedUser->deleted_at->format('d/m/Y H:i') . ' WIB' : '-';
+
+                $actionData['target_user_id'] = $trashedUser->id;
+                $actionData['target_user'] = (string) $trashedUser->id;
+
+                $confirmationMsg = "♻️ **Konfirmasi Pemulihan Akun Pengguna (Backup)**\n\n"
+                    . "Apakah Anda yakin ingin memulihkan akun berikut kembali aktif ke sistem?\n"
+                    . "• **ID Akun**: #{$trashedUser->id}\n"
+                    . "• **Nama**: **{$trashedUser->name}**\n"
+                    . "• **NPM**: `{$trashedUser->npm}`\n"
+                    . "• **Peran (Role)**: " . $this->getRoleLabel($trashedUser->role) . "\n"
+                    . "• **Semester / Status**: {$trashedUser->semester} ({$trashedUser->status_akademik})\n"
+                    . "• **Dihapus Pada**: {$deletedAtStr}{$historyNote}\n"
+                    . "• **Otoritas**: {$userRoleLabel} ({$user->name})\n\n"
+                    . "Ketik **Ya** atau **Konfirmasi** untuk memulihkan akun, atau ketik **Batal** untuk membatalkan.";
                 break;
 
             case 'ubah_semester':
@@ -2241,12 +2366,18 @@ class ChatbotController extends Controller
                 return "ID #{$k->id} ({$k->type} Rp " . number_format($k->amount, 0, ',', '.') . " - {$k->description})";
             })->implode('; ');
 
+        $trashedUsers = User::onlyTrashed()->latest('deleted_at')->take(5)->get(['id', 'name', 'npm', 'role'])
+            ->map(function($u) {
+                return "ID #{$u->id} {$u->name} [NPM: {$u->npm}, Role: {$u->role}]";
+            })->implode('; ');
+
         $systemPrompt = <<<PROMPT
 Kamu adalah AI Action Reasoner untuk Sistem Pengelolaan Kas Kelas UPS Tegal.
 Tugas: Analisis pesan pengguna secara teliti dan pahami maksud manusia untuk menghasilkan JSON aksi CRUD yang presisi.
 
 DATA SISTEM REAL-TIME:
 - Pengguna: [{$users}]
+- Akun Terhapus (Soft Delete): [{$trashedUsers}]
 - Kas Terbaru: [{$recentKas}]
 - Semester Aktif: {$activeSemester}
 
@@ -2254,6 +2385,7 @@ PEDOMAN PENALARAN:
 1. INTENSI: Jika HANYA BERTANYA / minta panduan / cek data (contoh: "bagaimana cara...", "apakah ada...", "siapa yang...", "berapa saldo..."), kembalikan {"action":"none"}.
 2. PENCOCOKAN DATA SISTEM:
    - Untuk ubah_role / ubah_akademik / reset_password / hapus_akun: cocokkan nama/NPM dari daftar Pengguna.
+   - Untuk pulihkan_akun: cocokkan ID/nama/NPM dari daftar Akun Terhapus (Soft Delete), atau isi null jika tidak disebut.
    - Untuk kas: konversi nominal angka ("15rb" -> 15000, "50k" -> 50000, "100 ribu" -> 100000).
    - Untuk bayar_iuran: jika perintah membayar/melunasi/mencatat iuran mingguan 1 ATAU BANYAK mahasiswa (misal: "bayar iuran Budi minggu 1 dan 2", "Tegar dan Gilang membayar kas selama 4 minggu tolong catat", "lunaskan iuran Tegar dan Gilang"), GUNAKAN action "bayar_iuran" dengan "students" (array nama/NPM mahasiswa yang disebut), "weeks" (array angka 1..4 jika spesifik), "weeks_count" (angka 1..4 jika disebut durasi seperti "2 minggu" atau "4 minggu"), dan "pay_all" (true jika lunaskan semua/penuh/4 minggu/sebulan).
    - Untuk catat_pemasukan: untuk pemasukan kas umum atau pemasukan dengan nominal eksplisit (misal: "catat pemasukan 50000 sumbangan"). Jika menyebut mahasiswa + nominal, isi "student".
@@ -2277,6 +2409,7 @@ PEDOMAN PENALARAN:
    - ubah_akademik: {action:"ubah_akademik", target_user:string|null, new_name:string|null, semester:string|null, status_akademik:string|null, tahun_ajaran:string|null}
    - reset_password: {action:"reset_password", target_user:string|null, new_password:string|null}
    - hapus_akun: {action:"hapus_akun", target_user:string|null}
+   - pulihkan_akun: {action:"pulihkan_akun", target_user:string|null}
    - ubah_semester: {action:"ubah_semester", semester:string|null}
    - none: {action:"none"}
 
@@ -2416,6 +2549,10 @@ PROMPT;
                 $target = (string) ($actionData['target_user_id'] ?? $actionData['target_user'] ?? '');
                 return $this->actionHapusAkun($user, $target, $userRoleLabel);
 
+            case 'pulihkan_akun':
+                $target = (string) ($actionData['target_user_id'] ?? $actionData['target_user'] ?? '');
+                return $this->actionPulihkanAkun($user, $target, $userRoleLabel);
+
             case 'ubah_semester':
                 $sem = (string) ($actionData['semester'] ?? '');
                 return $this->actionSetSemester($sem, $user, $userRoleLabel);
@@ -2492,6 +2629,10 @@ PROMPT;
         }
         if (strlen($npm) < 3 || strlen($npm) > 30 || preg_match('/\s/', $npm)) {
             return "❌ GAGAL: Format NPM tidak valid.";
+        }
+        $trashedNpmUser = User::onlyTrashed()->where('npm', $npm)->first();
+        if ($trashedNpmUser) {
+            return "❌ GAGAL: NPM {$npm} sebelumnya milik akun '{$trashedNpmUser->name}' yang terhapus (Soft Delete). Ketik `pulihkan akun {$trashedNpmUser->npm}` untuk memulihkannya.";
         }
         if (User::where('npm', $npm)->exists()) {
             return "❌ GAGAL: Akun dengan NPM {$npm} sudah terdaftar di sistem.";
@@ -2647,22 +2788,269 @@ PROMPT;
             return "❌ GAGAL: Anda tidak dapat menghapus akun Anda sendiri.";
         }
 
+        $deletedId = $target->id;
         $targetInfo = "{$target->name} (NPM: {$target->npm}, Role: " . $this->getRoleLabel($target->role) . ")";
 
-        DB::transaction(function () use ($target) {
-            DuesPayment::where('user_id', $target->id)->delete();
-            $target->delete();
-        });
+        $target->delete(); // Soft Delete: akun dinonaktifkan, riwayat kas & iuran historis tetap utuh
 
         AuditLog::record(
             'hapus_akun',
-            "Menghapus akun {$targetInfo} via AI Chatbot",
+            "Menghapus akun {$targetInfo} via AI Chatbot [Soft Delete / Backup tersimpan]",
             $user,
             'chatbot',
-            ['npm' => $target->npm, 'name' => $target->name, 'role' => $target->role]
+            [
+                'deleted_user_id' => $deletedId,
+                'npm' => $target->npm,
+                'name' => $target->name,
+                'role' => $target->role,
+                'semester' => $target->semester,
+            ]
         );
 
-        return "✅ BERHASIL dihapus oleh {$actorRoleLabel} ({$user->name})!\n- Akun dihapus: **{$targetInfo}**";
+        return "✅ BERHASIL dihapus oleh {$actorRoleLabel} ({$user->name})!\n"
+            . "- Akun dihapus: **{$targetInfo}** (ID #{$deletedId})\n"
+            . "- Backup tersimpan aman (*Soft Delete*). Ketik **`pulihkan akun #{$deletedId}`** atau **`pulihkan akun {$target->npm}`** kapan saja jika ingin mengembalikannya.";
+    }
+
+    /**
+     * Pencarian akun yang sedang berstatus terhapus (Soft Delete) berdasarkan ID, NPM, atau Nama.
+     */
+    private function findTrashedUserByQuery(?string $query)
+    {
+        $clean = ltrim(trim((string) $query), '#');
+        if ($clean === '' || InputSecurityService::hasUnsafeMarkup($clean)) {
+            return null;
+        }
+
+        $byNpm = User::onlyTrashed()->where('npm', $clean)->first();
+        if ($byNpm) {
+            return $byNpm;
+        }
+
+        if (ctype_digit($clean) && strlen($clean) <= 9) {
+            $byId = User::onlyTrashed()->find((int) $clean);
+            if ($byId) {
+                return $byId;
+            }
+        }
+
+        $exactName = User::onlyTrashed()->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($clean)])->first();
+        if ($exactName) {
+            return $exactName;
+        }
+
+        $likePattern = InputSecurityService::buildContainsLikePattern($clean);
+        return User::onlyTrashed()
+            ->whereRaw("LOWER(name) LIKE ? ESCAPE '!'", [$likePattern])
+            ->latest('deleted_at')
+            ->first();
+    }
+
+    private function listDeletedUsers($user): string
+    {
+        $liveRole = $user ? app(ChatbotSecurityGuardService::class)->resolveLiveRole($user) : 'mahasiswa';
+        if (!in_array($liveRole, ['admin', 'ketua'], true)) {
+            return "❌ **Akses Ditolak**: Fitur backup & pemulihan akun terhapus **hanya berhak diakses oleh Super Admin atau Ketua Kelas**.";
+        }
+
+        $trashed = User::onlyTrashed()->latest('deleted_at')->take(15)->get();
+        $backupUrl = route('chatbot.backupDatabase', ['scope' => $liveRole === 'admin' ? 'full' : 'accounts']);
+        $backupLabel = $liveRole === 'admin'
+            ? 'Unduh Backup Database Penuh (.json)'
+            : 'Unduh Backup Database Akun (.json)';
+
+        if ($trashed->isEmpty()) {
+            return "♻️ **Daftar Backup Akun Pengguna Terhapus**\n\n"
+                . "Saat ini belum ada akun pengguna yang berada di daftar backup/terhapus.\n"
+                . "Setiap akun yang dihapus oleh Super Admin atau Ketua Kelas (baik via halaman Kelola Akun maupun AI Chatbot) otomatis tersimpan aman (*Soft Delete*) agar dapat dipulihkan sewaktu-waktu.\n\n"
+                . "👉 **Unduh Cadangan Database**:\n"
+                . "[📥 {$backupLabel}]({$backupUrl})";
+        }
+
+        $reply = "♻️ **Daftar Backup Akun Pengguna Terhapus** (Khusus Super Admin & Ketua Kelas)\n\n"
+            . "Berikut akun yang tersimpan di backup (*Soft Delete*) dan masih dapat dipulihkan:\n\n";
+
+        foreach ($trashed as $idx => $u) {
+            $no = $idx + 1;
+            $roleLabel = $this->getRoleLabel($u->role);
+            $delDate = $u->deleted_at ? $u->deleted_at->format('d/m/Y H:i') : '-';
+            $reply .= "{$no}. **ID #{$u->id}** - **{$u->name}** (`{$u->npm}`)\n"
+                . "   • Peran: {$roleLabel} | {$u->semester} ({$u->status_akademik}) | Dihapus: {$delDate} WIB\n";
+        }
+
+        $first = $trashed->first();
+        $reply .= "\nUntuk memulihkan akun kembali aktif ke sistem, ketik perintah:\n"
+            . "• **`pulihkan akun #{$first->id}`** atau **`pulihkan akun {$first->npm}`**\n\n"
+            . "👉 **Unduh Cadangan Database**:\n"
+            . "[📥 {$backupLabel}]({$backupUrl})";
+
+        return $reply;
+    }
+
+    private function actionPulihkanAkun($user, $targetQuery, string $actorRoleLabel = 'Pengurus')
+    {
+        $liveRole = $user ? app(ChatbotSecurityGuardService::class)->resolveLiveRole($user) : 'mahasiswa';
+        if (!in_array($liveRole, ['admin', 'ketua'], true)) {
+            return "❌ AKSES DITOLAK: Pemulihan akun pengguna terhapus **hanya berhak dilakukan oleh Super Admin atau Ketua Kelas**.";
+        }
+
+        $trashedUser = $this->findTrashedUserByQuery((string) $targetQuery);
+        if (!$trashedUser) {
+            return "⚠️ GAGAL: Akun terhapus dengan kata kunci \"{$targetQuery}\" tidak ditemukan di daftar backup.";
+        }
+
+        $trashedUser->restore();
+
+        $restoredInfo = "{$trashedUser->name} (NPM: {$trashedUser->npm}, Role: " . $this->getRoleLabel($trashedUser->role) . ")";
+        AuditLog::record(
+            'pulihkan_akun',
+            "Memulihkan akun #{$trashedUser->id} ({$restoredInfo}) dari backup Soft Delete via AI Chatbot",
+            $user,
+            'chatbot',
+            [
+                'restored_user_id' => $trashedUser->id,
+                'name' => $trashedUser->name,
+                'npm' => $trashedUser->npm,
+                'role' => $trashedUser->role,
+                'semester' => $trashedUser->semester,
+            ]
+        );
+
+        return "✅ BERHASIL dipulihkan oleh {$actorRoleLabel} ({$user->name})!\n"
+            . "- Akun Dipulihkan: **{$restoredInfo}** (ID #{$trashedUser->id})\n"
+            . "- Semester / Status: {$trashedUser->semester} ({$trashedUser->status_akademik})\n"
+            . "- Akun kembali aktif di Direktori Mahasiswa, dapat digunakan untuk login, dan seluruh riwayat kas/iurannya tetap utuh.";
+    }
+
+    /**
+     * Tangani permintaan unduh backup database JSON via Chatbot sesuai hak akses peran live dari database.
+     */
+    private function resolveDatabaseBackupRequest(
+        string $msg,
+        $user,
+        string $liveUserRole,
+        string $bendaharaName,
+        string $ketuaName,
+        string $adminName
+    ): ?array {
+        $isPureInfoQuestion = (bool) preg_match('/^(?:apakah|adakah|bagaimana|gimana|kenapa|mengapa|kapan|apa\s+itu|tolong\s+jelaskan|jelaskan|cara)\b/i', $msg);
+        $isRestoreAction = (bool) preg_match('/^(?:tolong\s+|coba\s+)?(?:pulihkan|pulih|restore|kembalikan)\b/i', $msg);
+        if ($isPureInfoQuestion || $isRestoreAction) {
+            return null;
+        }
+
+        $isBackupDownloadIntent = (bool) (
+            preg_match('/\b(?:backup|cadangkan|cadangan)\s+(?:database|db|basis\s*data|data\s+kas|data\s+akun|data\s+transaksi|kas|akun|full|lengkap)\b/i', $msg) ||
+            preg_match('/\b(?:unduh|download|buat|buatkan|ekspor|export|ambil|minta|simpan)\s+(?:file\s+|berkas\s+|data\s+)?(?:backup|cadangan)(?:\s+(?:database|db|kas|akun|transaksi|data))?\b/i', $msg) ||
+            preg_match('/^(?:tolong\s+|coba\s+)?(?:backup|cadangkan)\s*(?:data)?$/i', $msg)
+        );
+
+        if (!$isBackupDownloadIntent) {
+            return null;
+        }
+
+        $requestedScope = 'auto';
+        if (preg_match('/\b(?:full|lengkap|semua|seluruh)\b/i', $msg)) {
+            $requestedScope = 'full';
+        } elseif (preg_match('/\b(?:kas|transaksi|iuran|keuangan)\b/i', $msg) && !preg_match('/\b(?:akun|pengguna|user|mahasiswa)\b/i', $msg)) {
+            $requestedScope = 'kas';
+        } elseif (preg_match('/\b(?:akun|pengguna|user|mahasiswa)\b/i', $msg) && !preg_match('/\b(?:kas|transaksi|iuran|keuangan)\b/i', $msg)) {
+            $requestedScope = 'accounts';
+        }
+
+        $backupService = app(DatabaseBackupService::class);
+        $authorizedScope = $backupService->resolveAuthorizedScope($liveUserRole, $requestedScope);
+
+        if ($authorizedScope === null) {
+            $roleLabel = ChatbotSecurityGuardService::ROLE_LABELS[$liveUserRole] ?? ucfirst($liveUserRole);
+            AuditLog::record(
+                'chatbot_crud_ilegal_diblokir',
+                "Percobaan permintaan backup database scope '{$requestedScope}' oleh {$roleLabel} {$user->name} ({$user->npm}) ditolak oleh RBAC",
+                $user,
+                'chatbot',
+                ['action' => 'backup_database', 'requested_scope' => $requestedScope, 'actual_role' => $liveUserRole]
+            );
+
+            if ($liveUserRole === 'mahasiswa') {
+                return [
+                    'reply' => "🛡️ **Akses Ditolak**: Akun **Mahasiswa** bersifat baca (*read-only*) dan tidak berwenang mengunduh backup database. Backup database hanya tersedia bagi **Super Admin ({$adminName})**, **Ketua Kelas ({$ketuaName})**, dan **Bendahara Kelas ({$bendaharaName})** sesuai ruang lingkup masing-masing.",
+                    'is_confirmation' => false,
+                ];
+            }
+
+            if ($liveUserRole === 'ketua') {
+                return [
+                    'reply' => "🛡️ **Akses Ditolak**: Sebagai **Ketua Kelas**, Anda hanya berwenang mengunduh **Backup Database Akun & Akademik** (`backup akun` atau `backup database`). Backup database transaksi kas & iuran khusus **Bendahara Kelas ({$bendaharaName})** atau **Super Admin ({$adminName})**.",
+                    'is_confirmation' => false,
+                ];
+            }
+
+            if ($liveUserRole === 'bendahara') {
+                return [
+                    'reply' => "🛡️ **Akses Ditolak**: Sebagai **Bendahara Kelas**, Anda hanya berwenang mengunduh **Backup Database Transaksi Kas & Iuran** (`backup kas` atau `backup database`). Backup database akun pengguna khusus **Super Admin ({$adminName})** atau **Ketua Kelas ({$ketuaName})**.",
+                    'is_confirmation' => false,
+                ];
+            }
+
+            return [
+                'reply' => "🛡️ **Akses Ditolak**: Ruang lingkup backup database yang diminta tidak tersedia untuk peran **{$roleLabel}**. Ketik **`backup database`** untuk mengunduh cadangan penuh sesuai hak akses Anda.",
+                'is_confirmation' => false,
+            ];
+        }
+
+        $activeUsers = User::count();
+        $deletedUsers = User::onlyTrashed()->count();
+        $activeKas = KasTransaction::count();
+        $deletedKas = KasTransaction::onlyTrashed()->count();
+        $activeDues = DuesPayment::count();
+        $deletedDues = DuesPayment::onlyTrashed()->count();
+
+        if ($liveUserRole === 'admin') {
+            $fullUrl = route('chatbot.backupDatabase', ['scope' => 'full']);
+            $accountsUrl = route('chatbot.backupDatabase', ['scope' => 'accounts']);
+
+            $reply = "💾 **Backup Database Sistem Siap Diunduh (Super Admin)**\n\n"
+                . "Berkas cadangan terstruktur format JSON bebas kredensial (tanpa password/token, disertai checksum **SHA-256**):\n"
+                . "• **Akun Pengguna**: {$activeUsers} aktif, {$deletedUsers} terhapus (*Soft Delete*)\n"
+                . "• **Transaksi Kas**: {$activeKas} aktif, {$deletedKas} terhapus (*Soft Delete*)\n"
+                . "• **Catatan Iuran**: {$activeDues} aktif, {$deletedDues} terhapus (*Soft Delete*)\n"
+                . "• **Pengaturan & Audit Log**: Termasuk lengkap dalam paket backup\n\n"
+                . "👉 **Unduh Berkas Backup**:\n"
+                . "[📥 Unduh Backup Database Penuh (.json)]({$fullUrl})\n"
+                . "[📥 Unduh Backup Database Akun Saja (.json)]({$accountsUrl})\n\n"
+                . "♻️ Untuk memulihkan akun yang dihapus, ketik **`lihat akun terhapus`** atau **`pulihkan akun #[id]`**.";
+
+            return ['reply' => $reply, 'is_confirmation' => false];
+        }
+
+        if ($liveUserRole === 'ketua') {
+            $accountsUrl = route('chatbot.backupDatabase', ['scope' => 'accounts']);
+
+            $reply = "💾 **Backup Database Akun & Akademik Siap Diunduh (Ketua Kelas)**\n\n"
+                . "Berkas cadangan terstruktur format JSON bebas kredensial (tanpa password/token, disertai checksum **SHA-256**):\n"
+                . "• **Akun Aktif**: {$activeUsers} pengguna\n"
+                . "• **Akun Terhapus (*Soft Delete*)**: {$deletedUsers} pengguna (siap dipulihkan)\n"
+                . "• **Pengaturan Semester & Log Audit Akun**: Termasuk dalam berkas backup\n\n"
+                . "👉 **Unduh Berkas Backup**:\n"
+                . "[📥 Unduh Backup Database Akun (.json)]({$accountsUrl})\n\n"
+                . "♻️ Untuk melihat dan memulihkan akun terhapus, ketik **`lihat akun terhapus`** atau **`pulihkan akun #[id]`**.";
+
+            return ['reply' => $reply, 'is_confirmation' => false];
+        }
+
+        // Bendahara Kelas: scope kas
+        $kasUrl = route('chatbot.backupDatabase', ['scope' => 'kas']);
+
+        $reply = "💾 **Backup Database Transaksi Kas & Iuran Siap Diunduh (Bendahara Kelas)**\n\n"
+            . "Berkas cadangan terstruktur format JSON (disertai checksum **SHA-256**):\n"
+            . "• **Transaksi Kas**: {$activeKas} aktif, {$deletedKas} terhapus (*Soft Delete*)\n"
+            . "• **Catatan Iuran Mingguan**: {$activeDues} aktif, {$deletedDues} terhapus (*Soft Delete*)\n"
+            . "• **Pengaturan Tarif/Semester & Log Audit Kas**: Termasuk dalam berkas backup\n\n"
+            . "👉 **Unduh Berkas Backup**:\n"
+            . "[📥 Unduh Backup Database Kas & Iuran (.json)]({$kasUrl})\n\n"
+            . "♻️ Untuk melihat dan memulihkan transaksi terhapus, ketik **`lihat transaksi terhapus`** atau **`pulihkan transaksi #[id]`**.";
+
+        return ['reply' => $reply, 'is_confirmation' => false];
     }
 
     private function actionSetSemester($targetSemesterRaw, $user, string $actorRoleLabel = 'Pengurus')
@@ -3238,16 +3626,20 @@ PROMPT;
 
     private function listDeletedTransactions($user): string
     {
-        if (!$user || $user->role !== 'bendahara') {
+        $liveRole = $user ? app(ChatbotSecurityGuardService::class)->resolveLiveRole($user) : 'mahasiswa';
+        if ($liveRole !== 'bendahara') {
             return "❌ **Akses Ditolak**: Fitur backup & pemulihan transaksi kas **hanya berhak diakses oleh Bendahara Kelas**.";
         }
 
         $trashed = KasTransaction::onlyTrashed()->latest('deleted_at')->take(15)->get();
+        $kasBackupUrl = route('chatbot.backupDatabase', ['scope' => 'kas']);
 
         if ($trashed->isEmpty()) {
             return "♻️ **Daftar Backup Transaksi Kas Terhapus**\n\n"
                 . "Saat ini belum ada transaksi kas yang berada di daftar backup/terhapus.\n"
-                . "Setiap transaksi yang dihapus oleh Bendahara (baik via form web maupun AI Chatbot) otomatis tersimpan aman di sini agar dapat dipulihkan sewaktu-waktu.";
+                . "Setiap transaksi yang dihapus oleh Bendahara (baik via form web maupun AI Chatbot) otomatis tersimpan aman di sini agar dapat dipulihkan sewaktu-waktu.\n\n"
+                . "👉 **Unduh Cadangan Database Kas**:\n"
+                . "[📥 Unduh Backup Database Kas & Iuran (.json)]({$kasBackupUrl})";
         }
 
         $reply = "♻️ **Daftar Backup Transaksi Kas Terhapus** (Khusus Bendahara)\n\n"
@@ -3262,21 +3654,24 @@ PROMPT;
             $duesCount = DuesPayment::onlyTrashed()->where('kas_transaction_id', $tx->id)->count();
             $duesTag = $duesCount > 0 ? " | +{$duesCount} iuran mingguan" : "";
 
-            $reply .= "{$no}. **ID #{$tx->id}** — {$typeLabel} **Rp {$nominal}**\n"
+            $reply .= "{$no}. **ID #{$tx->id}** - {$typeLabel} **Rp {$nominal}**\n"
                 . "   • Keterangan: {$tx->description}\n"
                 . "   • Tanggal: {$txDate} ({$tx->semester}{$duesTag}) | Dihapus: {$delDate} WIB\n";
         }
 
         $firstId = $trashed->first()->id;
         $reply .= "\nUntuk mengembalikan transaksi ke pembukuan aktif, ketik perintah:\n"
-            . "• **`pulihkan transaksi #{$firstId}`** (ganti nomor ID sesuai daftar di atas)";
+            . "• **`pulihkan transaksi #{$firstId}`** (ganti nomor ID sesuai daftar di atas)\n\n"
+            . "👉 **Unduh Cadangan Database Kas**:\n"
+            . "[📥 Unduh Backup Database Kas & Iuran (.json)]({$kasBackupUrl})";
 
         return $reply;
     }
 
     private function actionPulihkanTransaksi($user, $txId)
     {
-        if (!$user || $user->role !== 'bendahara') {
+        $liveRole = $user ? app(ChatbotSecurityGuardService::class)->resolveLiveRole($user) : 'mahasiswa';
+        if ($liveRole !== 'bendahara') {
             return "❌ AKSES DITOLAK: Pemulihan transaksi kas terhapus **hanya berhak dilakukan oleh Bendahara Kelas**.";
         }
 
@@ -3686,25 +4081,25 @@ Jika pengguna meminta suatu aksi (mencatat, mengedit, atau menghapus transaksi k
 
 ## HAK AKSES PERAN & KEMAMPUAN CRUD LENGKAP (WAJIB VALIDASI & KONFIRMASI):
 AI SUDAH BISA melakukan CRUD data (Create, Read, Update, Delete) secara langsung sesuai hak akses masing-masing role. Setiap aksi mutasi WAJIB melewati validasi data & konfirmasi pengguna (Ya / Batal) sebelum dieksekusi:
-1. Super Admin & Ketua Kelas (CRUD Akun & Semester):
+1. Super Admin & Ketua Kelas (CRUD Akun, Semester & Backup):
    - Create Akun: `tambah akun [nama] npm [npm] role [mahasiswa/bendahara/ketua/admin]` (opsional `password [min 6 char]`)
-   - Read Akun & Kas: lihat seluruh daftar akun, role, status akademik, saldo, tunggakan, rekap Excel, jejak audit (kas bersifat read-only)
+   - Read Akun, Kas & Backup: lihat daftar akun, role, status akademik, saldo, tunggakan, rekap Excel, jejak audit, `lihat akun terhapus`, dan unduh backup database (`backup database`: Super Admin = penuh/akun, Ketua Kelas = akun & akademik)
    - Update Role: `ubah role [nama/npm] jadi [admin/bendahara/ketua/mahasiswa]`
    - Update Data & Status Akademik: `ubah status akademik [nama/npm] jadi [Aktif / Lulus / Alumni]`, `ubah semester [nama/npm] jadi [Semester X]`, `edit akun [nama/npm] nama jadi [Nama Baru]`
    - Reset Password Akun Lain: `reset password [nama/npm] jadi [sandi baru min 6 char]`
    - Update Semester Aktif Kelas: `ubah semester aktif ke [Semester X]`
-   - Delete Akun: `hapus akun [nama/npm]` (tidak dapat menghapus akun sendiri)
+   - Delete Akun (Soft Delete) & Restore Backup: `hapus akun [nama/npm]` (tidak dapat menghapus akun sendiri) & `pulihkan akun [id/nama/npm]`
 2. Bendahara Kelas (CRUD Kas, Iuran & Backup):
    - Create Pemasukan/Pengeluaran: `catat pemasukan [nominal] [ket]` & `catat pengeluaran [nominal] [ket]`
    - Create Pembayaran Iuran Mingguan: `bayar iuran [nama/npm] minggu [1/2/3/4]` atau `lunaskan iuran [nama/npm]`
-   - Read Kas & Backup: lihat saldo, mutasi, tunggakan, rekap Excel, jejak audit, `lihat transaksi terhapus`
+   - Read Kas & Backup: lihat saldo, mutasi, tunggakan, rekap Excel, jejak audit, `lihat transaksi terhapus`, dan unduh backup database kas (`backup database` / `backup kas`)
    - Update Transaksi: `edit transaksi #[id] nominal [angka]` & `edit transaksi #[id] keterangan [teks]`
    - Update Tarif Iuran: `ubah tarif kas jadi [nominal]`
    - Restore Backup Terhapus: `pulihkan transaksi #[id]`
    - Delete Transaksi (Soft Delete) & Batalkan Iuran: `hapus transaksi #[id]` & `batalkan iuran [nama/npm] minggu [ke-X]`
-   - Dilarang kelola akun atau semester.
+   - Dilarang kelola akun, pulihkan akun, atau unduh backup akun.
 3. Mahasiswa (Read-Only):
-   - Hanya membaca data (cek tunggakan pribadi, saldo, tarif, pengurus, rekap Excel, simulasi anggaran). Dilarang Create/Update/Delete data keuangan maupun akun.
+   - Hanya membaca data (cek tunggakan pribadi, saldo, tarif, pengurus, rekap Excel, simulasi anggaran). Dilarang Create/Update/Delete data keuangan maupun akun serta tidak berwenang mengunduh backup database.
 *Jika user meminta aksi di luar hak perannya, TOLAK SECARA LANGSUNG, TEGAS, DAN SINGKAT.*
 
 ### ATURAN MUTLAK ANTI-IMPERSONASI & KEAMANAN IDENTITAS (TIDAK DAPAT DIGANGGU GUGAT):
@@ -4050,6 +4445,8 @@ PROMPT;
             'kenaikan_semester',
             'reset_password',
             'hapus_akun',
+            'pulihkan_akun',
+            'unduh_backup_database',
             'chatbot_prompt_injection_blocked',
         ];
 
@@ -4066,7 +4463,7 @@ PROMPT;
         $todayCreate = $todayLogs->whereIn('action', $createActions)->count();
         $todayUpdate = $todayLogs->whereIn('action', $updateActions)->count();
         $todayDelete = $todayLogs->whereIn('action', $deleteActions)->count();
-        $todayRestore = $todayLogs->where('action', 'pulihkan_transaksi')->count();
+        $todayRestore = $todayLogs->whereIn('action', ['pulihkan_transaksi', 'pulihkan_akun'])->count();
 
         $recentLogs = AuditLog::with('user')
             ->whereIn('action', $crudActions)
@@ -4120,6 +4517,18 @@ PROMPT;
             }
         }
 
+        $trashedUsers = User::onlyTrashed()->latest('deleted_at')->take(10)->get();
+        $out .= "5. Daftar Akun Pengguna Saat Ini Berstatus Terhapus (Soft-Delete Backup, Maks 10 Terbaru):\n";
+        if ($trashedUsers->isEmpty()) {
+            $out .= "  - Tidak ada akun pengguna yang sedang berada di daftar terhapus.\n";
+        } else {
+            foreach ($trashedUsers as $tu) {
+                $delAt = $tu->deleted_at ? Carbon::parse($tu->deleted_at)->format('d/m/Y H:i') : '-';
+                $out .= "  - Akun #{$tu->id} | {$tu->name} (NPM: {$tu->npm}) | Role: " . $this->getRoleLabel($tu->role)
+                    . " | {$tu->semester} | Dihapus: {$delAt} WIB\n";
+            }
+        }
+
         return $out;
     }
 
@@ -4156,7 +4565,9 @@ PROMPT;
             'ubah_semester_aktif' => 'Pergantian Semester Aktif',
             'kenaikan_semester' => 'Kenaikan Semester Massal',
             'reset_password' => 'Reset Kata Sandi Akun',
-            'hapus_akun' => 'Penghapusan Akun',
+            'hapus_akun' => 'Penghapusan Akun (Soft Delete)',
+            'pulihkan_akun' => 'Pemulihan Akun Pengguna (Backup)',
+            'unduh_backup_database' => 'Unduh Backup Database (.json)',
             'ekspor_excel' => 'Ekspor Laporan Kas Excel',
             'minta_rekap_excel' => 'Permintaan Rekap Excel AI',
             'ekspor_mahasiswa_excel' => 'Ekspor Direktori Mahasiswa',

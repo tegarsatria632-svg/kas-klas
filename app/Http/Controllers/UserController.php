@@ -96,6 +96,20 @@ class UserController extends Controller
 
     public function store(Request $request)
     {
+        $npmCandidate = trim((string) $request->input('npm', ''));
+        if ($npmCandidate !== '') {
+            $trashedByNpm = User::onlyTrashed()->where('npm', $npmCandidate)->first();
+            if ($trashedByNpm) {
+                return $this->respondCrudError(
+                    $request,
+                    [
+                        'npm' => "NPM {$trashedByNpm->npm} sebelumnya milik akun '{$trashedByNpm->name}' yang dihapus (Soft Delete). Pulihkan akun tersebut lewat AI Chatbot dengan perintah: pulihkan akun {$trashedByNpm->npm}.",
+                    ],
+                    'user'
+                );
+            }
+        }
+
         $validator = Validator::make($request->all(), [
             'name' => ['required', 'string', 'max:100'],
             'npm' => ['required', 'string', 'max:30', 'unique:users,npm'],
@@ -565,7 +579,7 @@ class UserController extends Controller
 
         AuditLog::record(
             'hapus_akun',
-            "Menghapus akun {$deletedName} (NPM: {$deletedNpm}, Role: {$deletedRole}, {$deletedSemester}) dari sistem",
+            "Menghapus akun {$deletedName} (NPM: {$deletedNpm}, Role: {$deletedRole}, {$deletedSemester}) dari sistem [Soft Delete / Backup tersimpan]",
             auth()->user(),
             'web_form',
             [
@@ -578,7 +592,10 @@ class UserController extends Controller
             ]
         );
 
-        return $this->respondCrudSuccess($request, "Akun '{$deletedName}' berhasil dihapus dari sistem.");
+        return $this->respondCrudSuccess(
+            $request,
+            "Akun '{$deletedName}' berhasil dihapus (backup tersimpan aman dan dapat dipulihkan via Chatbot Super Admin / Ketua Kelas)."
+        );
     }
 
     public function exportExcel()

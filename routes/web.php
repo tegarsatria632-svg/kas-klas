@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ArsipKasController;
+use App\Http\Controllers\BackupController;
 use App\Http\Controllers\ChatbotController;
 use App\Http\Controllers\ChatbotDocumentController;
 use App\Http\Controllers\DashboardController;
@@ -66,6 +67,9 @@ Route::middleware('auth')->group(function () {
             ->name('draft.confirm');
         Route::post('/draft/{draftId}/cancel', [ChatbotDocumentController::class, 'cancelDraft'])
             ->name('draft.cancel');
+        Route::get('/backup-database', [BackupController::class, 'download'])
+            ->middleware('throttle:15,1')
+            ->name('backupDatabase');
     });
 
     // Redirect Direktori Mahasiswa ke Kelola Akun & Semester

@@ -47,13 +47,24 @@ class DataSyncService
 
         try {
             $users = DB::table('users')
-                ->selectRaw('COUNT(*) as cnt, MAX(id) as max_id, MAX(updated_at) as max_upd')
+                ->selectRaw('COUNT(*) as cnt, SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END) as active_cnt, MAX(id) as max_id, MAX(updated_at) as max_upd, MAX(deleted_at) as max_del')
                 ->first();
             $parts[] = 'u:' . (int) ($users->cnt ?? 0)
+                . ':' . (int) ($users->active_cnt ?? 0)
                 . ':' . (int) ($users->max_id ?? 0)
-                . ':' . (string) ($users->max_upd ?? '');
+                . ':' . (string) ($users->max_upd ?? '')
+                . ':' . (string) ($users->max_del ?? '');
         } catch (\Throwable $e) {
-            $parts[] = 'u:err';
+            try {
+                $usersFallback = DB::table('users')
+                    ->selectRaw('COUNT(*) as cnt, MAX(id) as max_id, MAX(updated_at) as max_upd')
+                    ->first();
+                $parts[] = 'u:' . (int) ($usersFallback->cnt ?? 0)
+                    . ':' . (int) ($usersFallback->max_id ?? 0)
+                    . ':' . (string) ($usersFallback->max_upd ?? '');
+            } catch (\Throwable $e2) {
+                $parts[] = 'u:err';
+            }
         }
 
         $parts[] = 's:' . AcademicService::getActiveSemester() . ':' . AcademicService::getDuesRatePerWeek();

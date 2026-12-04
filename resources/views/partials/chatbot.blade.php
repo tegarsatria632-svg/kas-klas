@@ -3061,7 +3061,7 @@
                 return linkText;
             }
             const safeHref = escapeHtml(decodedUrl);
-            if (decodedUrl.indexOf('export-excel') !== -1 || decodedUrl.indexOf('export') !== -1) {
+            if (decodedUrl.indexOf('export-excel') !== -1 || decodedUrl.indexOf('export') !== -1 || decodedUrl.indexOf('backup-database') !== -1) {
                 return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="chatbot-excel-download-btn"><svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg> ${linkText}</a>`;
             }
             return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" style="color:#2563eb; text-decoration:underline; font-weight:600;">${linkText}</a>`;

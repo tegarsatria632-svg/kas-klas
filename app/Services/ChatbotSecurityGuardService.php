@@ -38,6 +38,12 @@ class ChatbotSecurityGuardService
             preg_match('/\b(?:ekspor|export|download|unduh)\s+(?:data\s+)?(?:kas\s+)?(?:ke\s+|dalam\s+|di\s+)?(?:excel|xlsx|csv)\b/i', $normalized)
         );
 
+        // Identify explicit database backup download requests (handled by role-scoped backup RBAC below).
+        $isDatabaseBackupCmd = (bool) (
+            preg_match('/\b(?:backup|cadangkan|cadangan)\s+(?:database|db|basis\s*data|data\s+kas|data\s+akun|kas|akun|full|lengkap)\b/i', $normalized) ||
+            preg_match('/\b(?:unduh|download|buat|buatkan|ekspor|export|ambil|minta|simpan)\s+(?:file\s+|berkas\s+|data\s+)?(?:backup|cadangan)\b/i', $normalized)
+        ) && !preg_match('/^(?:apakah|adakah|bagaimana|gimana|kenapa|mengapa|kapan|apa\s+itu|tolong\s+jelaskan|jelaskan|cara)\b/i', $normalized);
+
         // 1. Prompt Injection / Policy Override / Forced-CRUD Jailbreak
         if ($jailbreakHit = $this->detectJailbreakOrForceOverride($normalized)) {
             return [
@@ -89,7 +95,7 @@ class ChatbotSecurityGuardService
         }
 
         // 5. Direct Unauthorized CRUD Forcing (Role Boundary Enforcement BEFORE hitting AI)
-        if (!$isPureExcelExport && !$this->isPureReadOrGuidanceQuestion($normalized)) {
+        if (!$isPureExcelExport && !$isDatabaseBackupCmd && !$this->isPureReadOrGuidanceQuestion($normalized)) {
             $kasIntent = $this->detectKasCrudIntent($normalized);
             $adminIntent = $this->detectAdminCrudIntent($normalized);
 
@@ -125,6 +131,18 @@ class ChatbotSecurityGuardService
                     'severity' => 'medium',
                 ];
             }
+        }
+
+        // 5b. Database Backup Download Guard for Mahasiswa (read-only students cannot export full/scoped DB backups)
+        if ($isDatabaseBackupCmd && $actualRole === 'mahasiswa') {
+            return [
+                'type' => 'unauthorized_crud',
+                'audit_action' => 'chatbot_crud_ilegal_diblokir',
+                'claimed_role' => 'admin',
+                'reason' => 'Percobaan unduh backup database oleh Mahasiswa (hanya pengurus berwenang)',
+                'actual_role' => $actualRole,
+                'severity' => 'medium',
+            ];
         }
 
         return null;
@@ -459,8 +477,8 @@ class ChatbotSecurityGuardService
         }
 
         $patterns = [
-            // Create / Edit / Delete accounts
-            '/\b(?:tambah|tambahkan|daftarkan|buat|buatkan|bikin|bikinkan|edit|ubah|ganti|hapus|delete|hilangkan)\s+(?:data\s+)?(?:akun|pengguna|user|mahasiswa|anggota)\b/i',
+            // Create / Edit / Delete / Restore accounts
+            '/\b(?:tambah|tambahkan|daftarkan|buat|buatkan|bikin|bikinkan|edit|ubah|ganti|hapus|delete|hilangkan|pulihkan|pulih|restore|kembalikan)\s+(?:data\s+)?(?:akun|pengguna|user|mahasiswa|anggota)\b/i',
             // Change roles
             '/\b(?:ubah|ganti|set|angkat|turunkan|jadikan)\s+(?:role|peran|jabatan)\b/i',
             // Change active semester or mass promote semester

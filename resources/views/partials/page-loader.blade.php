@@ -119,7 +119,7 @@
             const href = (link.getAttribute('href') || '').trim();
             if (!href || href.startsWith('#') || href.startsWith('javascript:') || href.startsWith('mailto:') || href.startsWith('tel:')) return;
             if (link.hasAttribute('download') || (link.getAttribute('target') && link.getAttribute('target') !== '_self')) return;
-            if (href.indexOf('export-excel') !== -1 || href.indexOf('export') !== -1) return;
+            if (href.indexOf('export-excel') !== -1 || href.indexOf('export') !== -1 || href.indexOf('backup-database') !== -1) return;
 
             try {
                 const targetUrl = new URL(link.href, window.location.href);
